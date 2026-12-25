@@ -11,6 +11,7 @@ The service that runs edge functions. How it works and how to configure it in `R
 - Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): the image for both architectures, then the GitHub release
 - `go run ./tests/load`: the budgets of the contract on a real server, see `README.md`; the job `stack` only tries the tool
 - Runtimes (`.github/workflows/runtimes.yml`, each week): says when Deno or gVisor must be updated
+- e2e (`.github/workflows/e2e.yml`, on every pull request): the tests of the SDK on a stack that the CLI starts, with this checkout
 - DCO and Security: the same workflows as the other services
 
 ## Structure
