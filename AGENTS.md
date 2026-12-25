@@ -1,6 +1,6 @@
 # baseveo-functions
 
-The service that runs edge functions. How it works and how to configure it in `README.md`; the contract is `functions.md` of `baseveo-docs`.
+The service that runs edge functions. How it works and how to configure it in `README.md`; the contract is `functions.md`: a change of behavior changes it in the same pull request.
 
 ## Commands
 
