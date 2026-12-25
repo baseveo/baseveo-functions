@@ -115,3 +115,15 @@ jobs:
       - name: Allow the sandbox in AppArmor
         run: sudo apparmor_parser --replace baseveo-functions/docker/apparmor.profile
       - run: python3 -u baseveo-infra/compose/check-functions.py
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: baseveo-functions/go.mod
+          cache: false
+      # A few calls, to know that the tool works. This shared machine cannot judge the budgets.
+      - name: Try the measure of the budgets
+        run: |
+          (cd baseveo-functions && go build -o ../load ./tests/load)
+          python3 -u baseveo-infra/compose/check-functions.py ./load -trial \
+            -warm 500 -cold 20 -changes 2 -rate 50 -duration 30s -report report.json \
+            -crash 'sudo kill -9 "$(docker inspect --format "{{.State.Pid}}" "$FUNCTIONS_CONTAINER")"'
+          jq .metrics report.json

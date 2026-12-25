@@ -1,0 +1,29 @@
+# Looks each week for a Deno or a gVisor to update: Dependabot follows neither. When it fails, GitHub
+# tells the maintainers, and README.md, "Deno and gVisor", says what to do.
+name: runtimes
+
+on:
+  schedule:
+    - cron: '43 5 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths: [Dockerfile, docker/check-runtimes.sh, .github/workflows/runtimes.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtimes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash docker/check-runtimes.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
