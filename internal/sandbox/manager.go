@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -97,6 +99,10 @@ type Manager struct {
 // Counts are what the metrics show of the processes.
 type Counts struct {
 	Live, Started, Failed, Discarded, Waiting int
+	// Busy are the live ones that serve a call, and Maximum is how many may live.
+	Busy, Maximum int
+	// Memory is what the live ones use now, in bytes.
+	Memory int64
 }
 
 // New returns a manager that runs nothing yet.
@@ -393,11 +399,19 @@ func (manager *Manager) Try(ctx context.Context, target Target, code Code, value
 // Counts tells how many processes there are and were.
 func (manager *Manager) Counts() Counts {
 	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
 	counts := manager.counts
-	counts.Live = len(manager.live)
+	counts.Live, counts.Maximum = len(manager.live), manager.settings.Processes
+	idle := 0
 	for _, one := range manager.pools {
 		counts.Waiting += len(one.waiting)
+		idle += len(one.idle)
+	}
+	counts.Busy = max(0, counts.Live-idle)
+	live := slices.Collect(maps.Keys(manager.live))
+	manager.mutex.Unlock()
+	// Read without the lock, which calls need. A process that stopped meanwhile counts for nothing.
+	for _, box := range live {
+		counts.Memory += box.group.number("memory.current")
 	}
 	return counts
 }

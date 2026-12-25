@@ -274,8 +274,11 @@ A CI deploys without the `service_role` key, which opens the whole project. It h
 
 - **The host**: Linux with cgroups v2 and Docker 28.4 or later; on Ubuntu and Debian, one AppArmor profile to load. The service proves the isolation when it starts, with a real sandbox. The README of `baseveo-infra` has the commands.
 - **Off by choice**: functions belong to no profile. A project turns them on with their overlay and the secret `FUNCTIONS_SERVICE_SECRET`, or does not run the service and needs none of this.
-- **Logs**: one structured line per call (version, result, cold or warm, wait, duration, CPU, memory) in the logs of the service. The output of functions is only in the records, since it may hold data of users.
-- **Metrics**: calls by result and duration, processes, waiting calls, refused connections, deployments.
+- **Logs**: one structured line per call (request ID, version, result, cold or warm, wait, duration, CPU, memory) in the logs of the service, also for a call that did not start, with the reason. One line per change of the administration, with the key that made it and the names of secrets, never their values.
+- **One request ID** follows a call: the gateway gives it to the client in `X-Request-Id`, and it is in the line of the call, in its record and in `context.requestId` of the function.
+- **What is never in the logs or the metrics**: a token, a header, a path, a query, a body, a secret, or what a function wrote. The output of functions is only in the records, since it may hold data of users: the service does not search it for secrets. A function that writes a secret puts it there, for whoever holds the `service_role` key, until the record is deleted.
+- **Metrics**: calls by result, their duration, wait, cold starts and CPU time; processes, their maximum and their memory; waiting calls, refused connections, deployments that worked or failed. Their labels are names of functions that exist and values that the service chooses. They count for one instance, from its start.
+- **Nothing waits for them**: a request does not wait for its record, nor for a reader of the metrics. While PostgreSQL is away, an instance keeps at most 2,000 ended calls to write and as many that arrive, and 32 MiB of what requests wrote. The rest is left out, and `baseveo_functions_calls_not_recorded_total` counts it.
 - **`GET /functions/v1/healthz`** says that the service lives. **`GET /functions/v1/readyz`** says that it can read its database and decrypt.
 - **PostgreSQL away**: functions that are already known keep running for 30 seconds, then the answer is 503.
 - **`baseveo doctor`** checks the host.

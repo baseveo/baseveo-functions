@@ -38,9 +38,18 @@ func (service *Service) Invoke(ctx context.Context, function functions.Function,
 	if start, stopped := errors.AsType[*sandbox.StartError](err); stopped {
 		record(sandbox.Result{Failure: sandbox.FailureCrashed, Cold: true, Duration: time.Since(begun), Output: start.Output})
 	} else if err != nil {
-		service.Metrics.refused(function.Name, err)
+		service.refused(function, functions.TriggerRequest, call.Facts.RequestID, begun, err)
 	}
 	return err
+}
+
+// refused tells the operator of a call that did not start. It names no error: a function may have
+// written it.
+func (service *Service) refused(function functions.Function, trigger, requestID string, begun time.Time, err error) {
+	reason := refusal(err)
+	service.logger.Warn("function not called", "function", function.Name, "version", *function.ActiveVersion, "trigger", trigger,
+		"request_id", requestID, "reason", reason, "waited", time.Since(begun).Round(time.Microsecond))
+	service.Metrics.refused(function.Name, trigger, reason)
 }
 
 func (service *Service) finished(function functions.Function, finished postgres.Finished, facts sandbox.Facts, result sandbox.Result) {
@@ -85,7 +94,9 @@ func (service *Service) Enqueue(ctx context.Context, function functions.Function
 	if call.Facts.User != nil {
 		queued.UserID = &call.Facts.User.ID
 	}
+	begun := time.Now()
 	if err := service.store.Enqueue(ctx, queued); err != nil {
+		service.refused(function, functions.TriggerAsync, call.Facts.RequestID, begun, err)
 		return "", err
 	}
 	service.wakeUp()

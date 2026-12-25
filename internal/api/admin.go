@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -68,18 +69,19 @@ func (handler *Handler) deploy(writer http.ResponseWriter, request *http.Request
 	if err != nil {
 		return err
 	}
-	handler.logActivation(request, version)
+	handler.logChange(request, "function deployed", "version", version)
 	writeJSON(writer, http.StatusOK, map[string]any{"name": request.PathValue("name"), "active_version": version})
 	return nil
 }
 
-// logActivation says which key made a version active, to find out later who did.
-func (handler *Handler) logActivation(request *http.Request, version int) {
+// logChange says what the administration changed and with which key, to find out later who did.
+// It never gets a value of a secret, nor anything a function wrote.
+func (handler *Handler) logChange(request *http.Request, change string, details ...any) {
 	by := request.Header.Get(keyHeader)
 	if name := request.Header.Get(deployKeyHeader); name != "" {
 		by = "deploy key " + name
 	}
-	handler.logger.InfoContext(request.Context(), "function deployed", "function", request.PathValue("name"), "version", version, "by", by)
+	handler.logger.InfoContext(request.Context(), change, append([]any{"function", request.PathValue("name"), "by", by}, details...)...)
 }
 
 func (handler *Handler) activate(writer http.ResponseWriter, request *http.Request) error {
@@ -96,16 +98,21 @@ func (handler *Handler) activate(writer http.ResponseWriter, request *http.Reque
 	if err := handler.service.Activate(request.Context(), request.PathValue("name"), body.Version, expected); err != nil {
 		return err
 	}
-	handler.logActivation(request, body.Version)
+	handler.logChange(request, "function deployed", "version", body.Version)
 	writeJSON(writer, http.StatusOK, map[string]any{"name": request.PathValue("name"), "active_version": body.Version})
 	return nil
 }
 
 func (handler *Handler) enable(enabled bool) func(http.ResponseWriter, *http.Request) error {
+	change := "function disabled"
+	if enabled {
+		change = "function enabled"
+	}
 	return func(writer http.ResponseWriter, request *http.Request) error {
 		if err := handler.service.SetEnabled(request.Context(), request.PathValue("name"), enabled); err != nil {
 			return err
 		}
+		handler.logChange(request, change)
 		writer.WriteHeader(http.StatusNoContent)
 		return nil
 	}
@@ -115,6 +122,7 @@ func (handler *Handler) remove(writer http.ResponseWriter, request *http.Request
 	if err := handler.service.Delete(request.Context(), request.PathValue("name")); err != nil {
 		return err
 	}
+	handler.logChange(request, "function deleted")
 	writer.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -164,6 +172,7 @@ func (handler *Handler) changeSecrets(writer http.ResponseWriter, request *http.
 	if err := handler.service.ChangeSecrets(request.Context(), request.PathValue("name"), body.Secrets); err != nil {
 		return err
 	}
+	handler.logChange(request, "function secrets changed", "names", slices.Sorted(maps.Keys(body.Secrets)))
 	return handler.secrets(writer, request)
 }
 

@@ -39,6 +39,15 @@ type Upload struct {
 // Deploy checks an upload, starts it once, then makes it the active version. When a step fails,
 // the active version stays.
 func (service *Service) Deploy(ctx context.Context, name string, upload Upload, expected postgres.Expected) (int, error) {
+	number, err := service.deploy(ctx, name, upload, expected)
+	service.Metrics.deployed(err)
+	if err != nil {
+		return 0, err
+	}
+	return number, service.Refresh(ctx)
+}
+
+func (service *Service) deploy(ctx context.Context, name string, upload Upload, expected postgres.Expected) (int, error) {
 	checked, err := service.check(name, upload)
 	if err != nil {
 		return 0, err
@@ -51,12 +60,7 @@ func (service *Service) Deploy(ctx context.Context, name string, upload Upload, 
 	if err := service.runner.Try(ctx, sandbox.Target{Function: name, Settings: checked.Settings}, code(checked), values); err != nil {
 		return 0, err
 	}
-	number, err := service.store.Deploy(ctx, name, checked, expected)
-	if err != nil {
-		return 0, err
-	}
-	service.Metrics.deployed()
-	return number, service.Refresh(ctx)
+	return service.store.Deploy(ctx, name, checked, expected)
 }
 
 func (service *Service) check(name string, upload Upload) (postgres.Upload, error) {
