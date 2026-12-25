@@ -50,6 +50,32 @@ To replace the encryption key, put the new one first, restart, run `functions re
 
 `serve` (the default), `healthcheck`, `reencrypt`, `check-settings` (reads `function.json` files as a deployment would, for `baseveo functions check`), and `inside`, which is the first process of a sandbox.
 
+## Logs and metrics
+
+The service logs one line per call. `request_id` is the `X-Request-Id` that the gateway gave to the client:
+
+```
+level=INFO msg="function called" function=hello version=3 trigger=request request_id=J4YV… status=200 failure="" cold=true waited=212ms duration=231ms cpu=95ms memory_bytes=48234496 output_bytes=0
+level=WARN msg="function not called" function=hello version=3 trigger=request request_id=K7QA… reason=function_busy waited=5.001s
+level=INFO msg="function secrets changed" function=hello by=service_role names=[TOKEN]
+```
+
+`GET /admin/metrics` answers in the text format of Prometheus, every name after `baseveo_functions_`:
+
+| Metric | Labels | |
+| --- | --- | --- |
+| `calls_total` | `function`, `trigger`, `result` | `result` is `ok`, the error of the call, `function_busy` or `functions_unavailable` |
+| `call_duration_seconds`, `call_wait_seconds` | `function` | histograms of the calls that started |
+| `cold_starts_total`, `cpu_seconds_total` | `function` | |
+| `processes`, `processes_busy`, `processes_maximum`, `processes_memory_bytes` | | now |
+| `processes_started_total`, `processes_failed_total`, `processes_stopped_total` | | |
+| `waiting_calls` | | now |
+| `deployments_total`, `deployments_failed_total` | `reason`, for those that failed | |
+| `refused_connections_total` | | destinations that functions may not reach |
+| `calls_not_recorded_total` | | records or outputs left out to keep the memory bounded |
+
+A label never takes a value that a caller chooses. The contract says [what is never in them](functions.md#operating), and the [guide](https://baseveo.com/docs/guides/edge-functions/watch/) has queries and alerts.
+
 ## Checks
 
 ```bash

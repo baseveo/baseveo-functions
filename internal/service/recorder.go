@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/baseveo/baseveo-functions/internal/functions"
@@ -17,19 +19,30 @@ const (
 	// in each of its calls does not fill the disk. The others are always kept whole.
 	outputPerSecond = 1 << 20
 	outputBurst     = 16 << 20
+	// maximumHeld is what these outputs may take in memory while the database does not answer.
+	maximumHeld = 32 << 20
+
+	outputNotKept = "[not kept: the functions write too much]"
 )
 
 // recorder writes the end of calls in groups, apart from the calls themselves.
 type recorder struct {
-	store   *postgres.Store
+	store   records
 	logger  *slog.Logger
 	metrics *Metrics
+	// held is the size of the outputs of requests that are not written yet.
+	held    atomic.Int64
 	calls   chan postgres.Finished
 	stop    chan struct{}
 	stopped chan struct{}
 }
 
-func newRecorder(store *postgres.Store, logger *slog.Logger, metrics *Metrics) *recorder {
+// records keeps the end of calls, all of those it is given or none.
+type records interface {
+	Record(ctx context.Context, calls []postgres.Finished) error
+}
+
+func newRecorder(store records, logger *slog.Logger, metrics *Metrics) *recorder {
 	recorder := &recorder{
 		store: store, logger: logger, metrics: metrics,
 		calls: make(chan postgres.Finished, recordBuffer), stop: make(chan struct{}), stopped: make(chan struct{}),
@@ -48,11 +61,51 @@ func (recorder *recorder) add(call postgres.Finished) {
 	if call.Failure == "" && call.Output == "" {
 		return
 	}
+	if recorder.held.Add(size(call)) > maximumHeld {
+		recorder.release(call)
+		call.Output = outputNotKept
+		recorder.metrics.dropped()
+	}
 	select {
 	case recorder.calls <- call:
 	default:
+		recorder.release(call)
 		recorder.metrics.dropped()
 	}
+}
+
+// size is what the output of a request takes in memory. Every outputNotKept is the same one.
+func size(call postgres.Finished) int64 {
+	if call.Trigger != functions.TriggerRequest || call.Output == outputNotKept {
+		return 0
+	}
+	return int64(len(call.Output))
+}
+
+// release tells that the outputs of calls are no longer held.
+func (recorder *recorder) release(calls ...postgres.Finished) {
+	for _, call := range calls {
+		recorder.held.Add(-size(call))
+	}
+}
+
+// bound leaves out the newest calls beyond recordBuffer. Requests go first: the row of any other
+// call would say that it runs, then that it crashed.
+func (recorder *recorder) bound(waiting []postgres.Finished) []postgres.Finished {
+	leaveOut := func(index int) {
+		recorder.release(waiting[index])
+		recorder.metrics.dropped()
+		waiting = slices.Delete(waiting, index, index+1)
+	}
+	for index := len(waiting) - 1; index >= 0 && len(waiting) > recordBuffer; index-- {
+		if waiting[index].Trigger == functions.TriggerRequest {
+			leaveOut(index)
+		}
+	}
+	for len(waiting) > recordBuffer {
+		leaveOut(len(waiting) - 1)
+	}
+	return waiting
 }
 
 func (recorder *recorder) run() {
@@ -69,10 +122,10 @@ func (recorder *recorder) run() {
 		defer cancel()
 		if err := recorder.store.Record(ctx, waiting); err != nil {
 			recorder.logger.Error("calls not recorded, tried again", "count", len(waiting), "error", err)
-			// Bounded: the newest are lost first, while the database does not answer.
-			waiting = waiting[:min(len(waiting), recordBuffer)]
+			waiting = recorder.bound(waiting)
 			return
 		}
+		recorder.release(waiting...)
 		waiting = waiting[:0:0]
 	}
 	for {
@@ -80,7 +133,8 @@ func (recorder *recorder) run() {
 		case call := <-recorder.calls:
 			if call.Trigger == functions.TriggerRequest {
 				if len(call.Output) > allowance {
-					call.Output = "[not kept: the functions write too much]"
+					recorder.release(call)
+					call.Output = outputNotKept
 					recorder.metrics.dropped()
 				}
 				allowance -= len(call.Output)

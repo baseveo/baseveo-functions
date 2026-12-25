@@ -125,6 +125,7 @@ func (service *Service) Refresh(ctx context.Context) error {
 		next.byName[function.Name] = function
 	}
 	service.known.Store(next)
+	service.Metrics.keep(next.byName)
 	service.runner.Retire(func(name string, version int, revision int64) bool {
 		function, found := next.byName[name]
 		return found && function.Runs() && *function.ActiveVersion == version && function.Revision == revision
@@ -144,6 +145,10 @@ func (service *Service) clean(ctx context.Context) error {
 func (service *Service) Find(name string) (functions.Function, error) {
 	known := service.known.Load()
 	if time.Since(known.at) > maximumStaleness {
+		// Only a known name: callers choose the others, and could make the metrics grow.
+		if _, found := known.byName[name]; found {
+			service.Metrics.refused(name, functions.TriggerRequest, reasonUnavailable)
+		}
 		return functions.Function{}, sandbox.ErrUnavailable
 	}
 	function, found := known.byName[name]

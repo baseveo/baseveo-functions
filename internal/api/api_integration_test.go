@@ -90,6 +90,25 @@ type stack struct {
 	service *service.Service
 	runner  *recording
 	routes  http.Handler
+	logs    *logs
+}
+
+// logs is what the service writes for the operator.
+type logs struct {
+	mutex sync.Mutex
+	text  strings.Builder
+}
+
+func (logs *logs) Write(content []byte) (int, error) {
+	logs.mutex.Lock()
+	defer logs.mutex.Unlock()
+	return logs.text.Write(content)
+}
+
+func (logs *logs) String() string {
+	logs.mutex.Lock()
+	defer logs.mutex.Unlock()
+	return logs.text.String()
 }
 
 func keys(t *testing.T, text string) *secret.Keys {
@@ -116,17 +135,18 @@ func setUp(t *testing.T) *stack {
 		DO $$ BEGIN CREATE ROLE baseveo_api; EXCEPTION WHEN duplicate_object THEN NULL; END $$; GRANT CREATE ON SCHEMA public TO baseveo_api`)
 	require.NoError(t, err)
 	require.NoError(t, postgres.Migrate(t.Context(), pool))
-	store, runner := postgres.NewStore(pool), &recording{}
+	store, runner, written := postgres.NewStore(pool), &recording{}, &logs{}
+	logger := slog.New(requestid.LogHandler(slog.NewTextHandler(written, nil)))
 	instance := service.New(service.Settings{
 		Maximums: functions.Maximums{Timeout: 15 * time.Minute, CPU: 30 * time.Second, MemoryMiB: 512, Processes: 8},
 		AnonKey:  "the-anon-key", URL: "http://api.baseveo.internal", Background: 4, Retention: time.Hour,
-	}, store, keys(t, key("a")), slog.New(slog.DiscardHandler), func(load sandbox.Load) service.Runner {
+	}, store, keys(t, key("a")), logger, func(load sandbox.Load) service.Runner {
 		runner.load = load
 		return runner
 	})
 	require.NoError(t, instance.Refresh(t.Context()))
-	handler := api.NewHandler(instance, 10<<20, func() sandbox.Counts { return sandbox.Counts{} }, slog.New(slog.DiscardHandler))
-	return &stack{t, pool, store, instance, runner, requestid.Middleware(handler.Routes())}
+	handler := api.NewHandler(instance, 10<<20, func() sandbox.Counts { return sandbox.Counts{} }, logger)
+	return &stack{t, pool, store, instance, runner, requestid.Middleware(handler.Routes()), written}
 }
 
 // run starts the background work until the test ends.
@@ -585,4 +605,48 @@ func TestOnlyCallsWorthALookAreKept(t *testing.T) {
 	require.NoError(t, stack.store.Forget(t.Context(), -time.Hour, 1))
 	_, answer, _ = stack.send(admin, "GET", "/admin/executions", "")
 	assert.Empty(t, answer["executions"])
+}
+
+func TestLogsAndMetricsFollowACallWithoutItsContent(t *testing.T) {
+	stack := setUp(t)
+	stack.deploy("hello", `{}`, "marker-code")
+	status, _, _ := stack.send(admin, "PATCH", "/admin/functions/hello/secrets", `{"secrets":{"TOKEN":"marker-secret"}}`)
+	require.Equal(t, http.StatusOK, status)
+	who := ada.with("X-Request-Id", "the-request-to-follow").with("Authorization", "Bearer marker-token").
+		with("Cookie", "marker-cookie").with("X-Custom", "marker-header")
+	for _, result := range []sandbox.Result{{Status: 200, Output: "marker-output"}, {Failure: sandbox.FailureCrashed, Output: "marker-output"}} {
+		stack.runner.result = result
+		stack.send(who, "POST", "/hello/marker-path?key=marker-query", "marker-body")
+	}
+	stack.runner.refuse = sandbox.ErrBusy
+	stack.send(who, "POST", "/hello/marker-path?key=marker-query", "marker-body")
+	stack.send(who.with("Prefer", "respond-async"), "POST", "/hello/marker-path?key=marker-query", "marker-body")
+	stack.runner.refuse = sandbox.NewStartError("marker-output")
+	stack.send(who, "POST", "/hello", "marker-body")
+	stack.send(admin, "PUT", "/admin/functions/hello", `{"bundle":"marker-code-2"}`)
+
+	var metrics strings.Builder
+	require.NoError(t, stack.service.Metrics.Write(&metrics, sandbox.Counts{}))
+	written := stack.logs.String()
+	assert.NotContains(t, written, "marker-")
+	assert.NotContains(t, metrics.String(), "marker-")
+	assert.Equal(t, 4, strings.Count(written, "the-request-to-follow"), "one line for each call:\n%s", written)
+	assert.Contains(t, written, "reason=function_busy")
+	assert.Contains(t, metrics.String(), `deployments_failed_total{reason="function_does_not_start"} 1`)
+}
+
+func TestLogsSayWhoChangedAFunction(t *testing.T) {
+	stack := setUp(t)
+	stack.deploy("hello", `{}`, "one")
+	stack.send(admin, "PATCH", "/admin/functions/hello/secrets", `{"secrets":{"TOKEN":"a value"}}`)
+	stack.send(admin, "POST", "/admin/functions/hello/disable", "")
+	stack.send(admin, "POST", "/admin/functions/hello/enable", "")
+	stack.send(admin, "DELETE", "/admin/functions/hello", "")
+
+	written := stack.logs.String()
+	for _, change := range []string{"function deployed", "function secrets changed", "function disabled", "function enabled", "function deleted"} {
+		assert.Contains(t, written, `msg="`+change+`" function=hello by=service_role`)
+	}
+	assert.Contains(t, written, "names=[TOKEN]")
+	assert.NotContains(t, written, "a value")
 }

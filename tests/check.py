@@ -330,6 +330,10 @@ with concurrent.futures.ThreadPoolExecutor(8) as executor:
 metrics = call("/admin/metrics", headers=ADMIN)[2].decode()
 print("info", ", ".join(line.removeprefix("baseveo_functions_") for line in metrics.splitlines() if line.startswith("baseveo_functions_process")))
 check("metrics count calls, processes and refused connections", 'result="function_busy"' in metrics and re.search(r"refused_connections_total [1-9]", metrics), metrics[:500])
+check("metrics count crashes, cold starts, waits, CPU and memory", all(re.search(pattern, metrics) for pattern in (
+    r'calls_total\{function="misbehave",trigger="request",result="function_crashed"\} [1-9]', r'cold_starts_total\{function="misbehave"\} [1-9]',
+    r'call_wait_seconds_count\{function="misbehave"\} [1-9]', r'cpu_seconds_total\{function="count"\} (?!0\n)\d',
+    r"processes_maximum [1-9]", r"processes_memory_bytes [1-9]")), metrics)
 print("info memory of the container:      ", inside("cat /sys/fs/cgroup/memory.current | awk '{print int($1/1048576)\" MiB\"}'"))
 
 seen = recorded("scheduled", lambda one: one["finished_at"])
