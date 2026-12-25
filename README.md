@@ -1,6 +1,6 @@
 # baseveo-functions
 
-The service that runs the edge functions of a Baseveo project, on port 8006. The contract is [`functions.md`](https://github.com/baseveo/baseveo-docs/blob/main/functions.md) of `baseveo-docs`: routes, settings, limits, errors.
+The service that runs the edge functions of a Baseveo project, on port 8006. The contract is [`functions.md`](functions.md): routes, settings, limits, errors.
 
 `baseveo-infra` runs it on a server, and `baseveo-cli` on a developer's machine. The image is `ghcr.io/baseveo/baseveo-functions`.
 
@@ -67,7 +67,7 @@ The times that `check.py` prints are information. They are no measure of the bud
 
 ### Measuring the budgets
 
-`tests/load` measures every budget of [`functions.md`](https://github.com/baseveo/baseveo-docs/blob/main/functions.md#budgets), and ends with 1 if one is missed or was not measured. Its report has the metrics of the release policy, the versions and the command.
+`tests/load` measures every budget of [`functions.md`](functions.md#budgets), and ends with 1 if one is missed or was not measured. Its report has the metrics of the release policy, the versions and the command.
 
 1. Install the released images on a machine of its own, as the README of `baseveo-infra` says. In a Compose file added for this only, publish the gateway on the address of the private network, and give it a high `RATE_LIMIT_PER_MINUTE`: every call comes from one address.
 2. From another machine of the same network, with `ssh` access to the first one:

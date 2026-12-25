@@ -209,7 +209,7 @@ func serve() error {
 }
 
 func refusal(err error) error {
-	return fmt.Errorf("refusing to run functions: %w (see https://github.com/baseveo/baseveo-docs/blob/main/functions.md)", err)
+	return fmt.Errorf("refusing to run functions: %w (see https://github.com/baseveo/baseveo-functions/blob/main/functions.md)", err)
 }
 
 // probe runs one sandbox to the end before any call is accepted.
