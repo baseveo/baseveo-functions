@@ -9,6 +9,8 @@ The service that runs edge functions. How it works and how to configure it in `R
 - `tests/check.py`, `tests/check-refusal.sh`: the image in real sandboxes, see `README.md`
 - CI (`.github/workflows/check.yml`, on every push to `main` and every pull request): all of these, the sandboxes on amd64 and arm64, then `compose/check-functions.py` of `baseveo-infra` with the real services. For a pull request, it takes the branch of the same name in the other repositories, or their `main`
 - Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): the image for both architectures, then the GitHub release
+- `go run ./tests/load`: the budgets of the contract on a real server, see `README.md`; the job `stack` only tries the tool
+- Runtimes (`.github/workflows/runtimes.yml`, each week): says when Deno or gVisor must be updated
 - DCO and Security: the same workflows as the other services
 
 ## Structure

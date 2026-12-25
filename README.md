@@ -64,3 +64,27 @@ docker compose down --volumes
 ```
 
 The times that `check.py` prints are information. They are no measure of the budgets of the contract.
+
+### Measuring the budgets
+
+`tests/load` measures every budget of [`functions.md`](https://github.com/baseveo/baseveo-docs/blob/main/functions.md#budgets), and ends with 1 if one is missed or was not measured. Its report has the metrics of the release policy, the versions and the command.
+
+1. Install the released images on a machine of its own, as the README of `baseveo-infra` says. In a Compose file added for this only, publish the gateway on the address of the private network, and give it a high `RATE_LIMIT_PER_MINUTE`: every call comes from one address.
+2. From another machine of the same network, with `ssh` access to the first one:
+
+```bash
+export URL=http://10.0.0.2:8000 ANON_KEY=... SERVICE_ROLE_KEY=...
+go run ./tests/load -machine reference -report report.json \
+  -crash "ssh root@10.0.0.2 'kill -9 \$(docker inspect --format {{.State.Pid}} baseveo-functions-1)'" \
+  -watch "ssh root@10.0.0.2 docker stats --no-stream"
+```
+
+It takes about 1 hour 15 minutes: 10,000 warm calls, as many signed in, 500 cold starts, changes of version, 100 calls at once, one hour at the target rate, then a crash. `-duration 24h` is the endurance run. The times include the network between the two machines, so they are never better than what the contract counts. `docker kill` does not replace the `-crash` command: Docker does not start again what it was told to stop.
+
+## Deno and gVisor
+
+Both come from their publisher, at the version and the digests in the `Dockerfile`: gVisor from `storage.googleapis.com/gvisor`, Deno from `dl.deno.land`. The build stops if a digest differs. The Go modules are in `vendor/`, and the Debian packages are those of the day of the release.
+
+- **Known vulnerabilities**: `govulncheck` reads the Go code at each pull request and each week. `docker/check-runtimes.sh` runs each week: it fails if Deno has a published vulnerability, or if Deno or gVisor is over 30 days old while a newer one exists. Dependabot opens the other updates.
+- **To update one**: change its version and its two digests in the `Dockerfile`, in a pull request of its own. The checks above run on both architectures.
+- **A vulnerability that lets a function out of its sandbox**, or read what is not its own, needs a new Baseveo version at once: a server gets a new Deno or gVisor only with a new image. Until then an operator turns functions off. To report one, see [`SECURITY.md`](https://github.com/baseveo/.github/blob/main/SECURITY.md).
