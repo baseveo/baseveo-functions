@@ -1,0 +1,117 @@
+# Runs on every push to main and every pull request: lint and tests, real sandboxes with the rights of
+# the contract on both architectures, and the whole stack with the real services. The times it prints
+# are only information. Nothing is published.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Dependencies come from vendor/: nothing is downloaded, baseveo-go included.
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+      - run: make test build
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Start a disposable Postgres
+        run: |
+          docker run --detach --name test-db --env POSTGRES_PASSWORD=test --publish 127.0.0.1:5432:5432 postgres:18
+          for attempt in $(seq 60); do
+            docker exec test-db pg_isready --host 127.0.0.1 --username postgres && exit 0
+            sleep 1
+          done
+          docker logs test-db
+          exit 1
+      - run: make test-integration
+        env:
+          BASEVEO_FUNCTIONS_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
+
+  sandboxes:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Describe the host
+        run: |
+          uname -srm; nproc; free -m | sed -n 2p
+          docker version --format '{{.Server.Version}}'; docker info --format '{{.SecurityOptions}} cgroup v{{.CgroupVersion}}'
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+      - name: Allow the sandbox in AppArmor
+        run: sudo apparmor_parser --replace ../docker/apparmor.profile
+      - run: docker compose build --quiet
+      - run: docker compose up --detach --wait
+        env:
+          APPARMOR_PROFILE: baseveo-functions
+      - run: python3 -u check.py
+      - name: Refuse to run without the rights that isolation needs
+        run: bash check-refusal.sh
+      - if: failure()
+        run: docker compose logs --tail 60; sudo dmesg | grep -i apparmor | tail -20
+
+  # The scenario of baseveo-infra, with every real service and this checkout.
+  stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: baseveo-functions
+          persist-credentials: false
+      - name: Fetch the other repositories and record their revisions
+        env:
+          # The repositories are public: the token only raises the API's rate limit.
+          GH_TOKEN: ${{ github.token }}
+          # A change that needs several repositories has the same branch in each: that one
+          # where it exists, and main for the others.
+          BRANCH: ${{ github.head_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          for name in infra gateway auth rest realtime storage meta studio; do
+            repo=Baseveo/baseveo-$name
+            sha=$(gh api "repos/$repo/commits/heads%2F${BRANCH//\//%2F}" --jq .sha 2>/dev/null) ||
+              sha=$(gh api "repos/$repo/commits/main" --jq .sha)
+            mkdir "baseveo-$name"
+            gh api "repos/$repo/tarball/$sha" | tar -xz --strip-components=1 -C "baseveo-$name"
+            echo "- [$repo@$sha](https://github.com/$repo/commit/$sha)" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Allow the sandbox in AppArmor
+        run: sudo apparmor_parser --replace baseveo-functions/docker/apparmor.profile
+      - run: python3 -u baseveo-infra/compose/check-functions.py

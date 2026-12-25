@@ -1,0 +1,142 @@
+# Build the image of pre-releases and of versions before 1.0, and promote the qualified image
+# index for stable tags.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Before 1.0, the qualification is read from the commit's pull request and its checks on main.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      approval: ${{ steps.qualification.outputs.approval }}
+      candidate: ${{ steps.qualification.outputs.candidate }}
+    steps:
+      - name: Verify the release qualification
+        id: qualification
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASEVEO_QUALIFICATION_KEY: ${{ vars.BASEVEO_QUALIFICATION_KEY }}
+          BASEVEO_REVIEW_KEY: ${{ vars.BASEVEO_REVIEW_KEY }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          verifier=$(mktemp)
+          gh api repos/Baseveo/.github/git/blobs/3c2aff19142c472533ebd773d10d19ea3eb27401 --jq .content | base64 --decode > "$verifier"
+          echo "20764a33a19fdfcaee3ed06ee39eb506e6f58f0b5fb3726b2b29ddbe51f183c7  $verifier" | sha256sum --check --status
+          python3 -I "$verifier" -- platform "$VERSION"
+
+  image:
+    needs: authorize
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Some steps of the image run on the platform it is for.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/baseveo/baseveo-functions
+          # The raw tag keeps its v, as the CLI asks for it: ghcr.io/baseveo/baseveo-functions:v1.2.3.
+          tags: type=semver,pattern={{raw}}
+          labels: org.opencontainers.image.licenses=Apache-2.0
+      - name: Verify the release qualification
+        id: qualification
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASEVEO_QUALIFICATION_KEY: ${{ vars.BASEVEO_QUALIFICATION_KEY }}
+          BASEVEO_REVIEW_KEY: ${{ vars.BASEVEO_REVIEW_KEY }}
+          VERSION: ${{ github.ref_name }}
+          APPROVAL: ${{ needs.authorize.outputs.approval }}
+        run: |
+          verifier=$(mktemp)
+          gh api repos/Baseveo/.github/git/blobs/3c2aff19142c472533ebd773d10d19ea3eb27401 --jq .content | base64 --decode > "$verifier"
+          echo "20764a33a19fdfcaee3ed06ee39eb506e6f58f0b5fb3726b2b29ddbe51f183c7  $verifier" | sha256sum --check --status
+          python3 -I "$verifier" --expected "$APPROVAL" -- platform "$VERSION"
+      - name: Promote the qualified multi-platform index
+        if: ${{ steps.qualification.outputs.digest != '' }}
+        env:
+          DIGEST: ${{ steps.qualification.outputs.digest }}
+          VERSION: ${{ github.ref_name }}
+          IMAGE: ghcr.io/baseveo/baseveo-functions
+        shell: bash
+        run: |
+          source="$IMAGE@sha256:$DIGEST"
+          docker buildx imagetools inspect "$source" --raw |
+            jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | contains(["amd64","arm64"])'
+          tags=(-t "$IMAGE:$VERSION")
+          if [[ "$VERSION" != *-* ]]; then tags+=(-t "$IMAGE:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$source"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: ${{ steps.qualification.outputs.digest == '' }}
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Reported by /healthz, so that a self-hoster can tell which version is running.
+          build-args: VERSION=${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Published once the image is pushed, so that a release never names a missing image.
+  notes:
+    environment: release
+    needs: [authorize, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The whole history and its tags: the notes list the commits since the previous version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the release qualification
+        id: qualification
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASEVEO_QUALIFICATION_KEY: ${{ vars.BASEVEO_QUALIFICATION_KEY }}
+          BASEVEO_REVIEW_KEY: ${{ vars.BASEVEO_REVIEW_KEY }}
+          VERSION: ${{ github.ref_name }}
+          APPROVAL: ${{ needs.authorize.outputs.approval }}
+        run: |
+          verifier=$(mktemp)
+          gh api repos/Baseveo/.github/git/blobs/3c2aff19142c472533ebd773d10d19ea3eb27401 --jq .content | base64 --decode > "$verifier"
+          echo "20764a33a19fdfcaee3ed06ee39eb506e6f58f0b5fb3726b2b29ddbe51f183c7  $verifier" | sha256sum --check --status
+          python3 -I "$verifier" --expected "$APPROVAL" -- platform "$VERSION"
+      - uses: Baseveo/.github/actions/release-notes@66a8799f754b8c34312f24813d2266fda6dfb953 # main, 2026-12-14
+        with:
+          token: ${{ github.token }}
+          header: 'Part of Baseveo ${{ github.ref_name }}. Upgrade notes for the whole version: [baseveo-cli ${{ github.ref_name }}](https://github.com/Baseveo/baseveo-cli/releases/tag/${{ github.ref_name }}).'

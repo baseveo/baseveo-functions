@@ -1,0 +1,78 @@
+# The service with the rights that functions.md allows and no other, and what stands around it.
+name: functions-tests
+
+x-functions: &functions
+  image: functions-tests
+  environment: &environment
+    DATABASE_URL: postgres://postgres:test@postgres:5432/postgres
+    GATEWAY_SECRET: only-for-tests-only-for-tests-only-for-tests
+    GATEWAY_ADDRESS: gateway:7000
+    ANON_KEY: the-anon-key
+    FUNCTIONS_ENCRYPTION_KEYS: one:b25seS1mb3ItdGVzdHMtb25seS1mb3ItdGVzdHMtISE=
+    FUNCTIONS_PROCESSES: 8
+  cap_drop: [ALL]
+  # To hand over its cgroup and become another user. All are gone before it serves.
+  cap_add: [CHOWN, SETGID, SETUID]
+  security_opt:
+    - no-new-privileges
+    - seccomp=../docker/seccomp.json
+    - writable-cgroups=true
+    - apparmor=${APPARMOR_PROFILE:-docker-default}
+  cgroup: private
+  read_only: true
+  tmpfs:
+    - /run/calls:size=256m,mode=0700,uid=65532,gid=65532
+    - /tmp:size=16m,mode=1777
+  mem_limit: 3g
+  pids_limit: 4096
+  stop_grace_period: 160s
+  # As compose/ runs it: in the container, whose cgroup the service has given away.
+  healthcheck: { test: ["CMD", "/functions", "healthcheck"], interval: 1s, timeout: 5s, retries: 60 }
+  networks: [internal, outside]
+  extra_hosts:
+    # A public name that leads to a private address.
+    - rebind.test:10.0.0.5
+    - mixed.test:::ffff:10.0.0.5
+  depends_on:
+    postgres: { condition: service_healthy }
+
+services:
+  functions:
+    <<: *functions
+    build: { context: .. }
+    ports: ["127.0.0.1:8006:8006"]
+
+  # The same without the barrier of Deno: only the sandbox is left.
+  open:
+    <<: *functions
+    image: functions-tests-open
+    build: { context: .., args: { TAGS: everypermission } }
+    environment: { <<: *environment, FUNCTIONS_PROCESSES: 2 }
+    ports: ["127.0.0.1:8007:8006"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      functions: { condition: service_started }
+
+  postgres:
+    image: postgres:18
+    environment: { POSTGRES_PASSWORD: test }
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1"], interval: 1s, retries: 60 }
+    networks: [internal]
+
+  # Stands for an internal service of the stack.
+  internal: &stand-in
+    image: python:3-alpine
+    command: ["python3", "/stand-in.py"]
+    volumes: ["./stand-in.py:/stand-in.py:ro"]
+    stop_signal: SIGKILL
+    networks: { internal: { aliases: [internal.test] } }
+
+  # Stands for the gateway, the only internal address a function may reach.
+  gateway:
+    <<: *stand-in
+    networks: [internal]
+
+networks:
+  internal:
+    internal: true
+  outside:

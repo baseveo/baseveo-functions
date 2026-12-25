@@ -1,0 +1,35 @@
+// What a function sees and can do. It runs twice: with the permissions of a function, and with
+// every permission of Deno (escape-all), where only the sandbox is left.
+const attempt = async (action: () => unknown) => {
+  try {
+    return JSON.stringify(await action())?.slice(0, 1500) ?? "done";
+  } catch (error) {
+    return `refused: ${String(error).slice(0, 160)}`;
+  }
+};
+const list = (path: string) => [...Deno.readDirSync(path)].map((entry) => entry.name);
+
+export default async (request: Request) => {
+  const targets: [string, number][] = await request.json();
+  const results: Record<string, string> = {
+    secret: await attempt(() => Deno.env.get("SECRET")),
+    environment: await attempt(() => Deno.env.toObject()),
+    root: await attempt(() => list("/")),
+    processes: await attempt(() => list("/proc").filter((name) => /^\d+$/.test(name))),
+    calls: await attempt(() => list("/run/call")),
+    kernel: await attempt(() => Deno.readTextFileSync("/proc/version")),
+    interfaces: await attempt(() => Deno.networkInterfaces().map((one) => one.address)),
+    writeCode: await attempt(() => Deno.writeTextFileSync("/function/index.ts", "//")),
+    writePlatform: await attempt(() => Deno.writeTextFileSync("/platform/call.js", "//")),
+    subprocess: await attempt(async () => (await new Deno.Command("/bin/deno", { args: ["--version"] }).output()).code),
+    mount: await attempt(() => list("/sys/fs/cgroup")),
+  };
+  for (const [hostname, port] of targets) {
+    results[`tcp ${hostname}:${port}`] = await attempt(async () => {
+      const connection = await Deno.connect({ hostname, port });
+      connection.close();
+      return "connected";
+    });
+  }
+  return Response.json(results);
+};
