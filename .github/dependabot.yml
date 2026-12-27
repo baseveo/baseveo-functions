@@ -3,7 +3,7 @@
 # 7 days old, so that a compromised release is likely caught before it reaches us.
 version: 2
 updates:
-  # Go modules; with vendor/, Dependabot runs go mod vendor in the same pull request
+  # Go modules
   - package-ecosystem: gomod
     directory: /
     schedule:
