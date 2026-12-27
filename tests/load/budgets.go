@@ -20,6 +20,8 @@ var budgets = map[string]budget{
 			"warm_p50_us": 5_000, "warm_p95_us": 15_000, "warm_p99_us": 30_000,
 			"auth_p50_us": 10_000, "auth_p95_us": 25_000, "auth_p99_us": 50_000,
 			"cold_p50_us": 100_000, "cold_p95_us": 300_000, "cold_p99_us": 500_000,
+			"cold_quiet_p50_us": 100_000, "cold_quiet_p95_us": 300_000, "cold_quiet_p99_us": 500_000,
+			"cold_alone_p50_us": 400_000, "cold_alone_p95_us": 600_000, "cold_alone_p99_us": 900_000,
 		}),
 		minimums: map[string]int64{"successful_rps": 500, "seconds": 3600, "concurrent": 100},
 	},
@@ -28,6 +30,8 @@ var budgets = map[string]budget{
 			"warm_p50_us": 8_000, "warm_p95_us": 25_000, "warm_p99_us": 50_000,
 			"auth_p50_us": 15_000, "auth_p95_us": 40_000, "auth_p99_us": 80_000,
 			"cold_p50_us": 200_000, "cold_p95_us": 500_000, "cold_p99_us": 900_000,
+			"cold_quiet_p50_us": 200_000, "cold_quiet_p95_us": 500_000, "cold_quiet_p99_us": 900_000,
+			// cold_alone has no budget here yet: the contract must set it before its measure.
 		}),
 		minimums: map[string]int64{"successful_rps": 150, "seconds": 3600, "concurrent": 100},
 	},

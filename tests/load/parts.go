@@ -13,8 +13,8 @@ import (
 // settled is longer than the 5 seconds in which every instance follows a change.
 const settled = 6 * time.Second
 
-// quietStarts is how many cold starts are measured with a pause before each.
-const quietStarts = 200
+// rest is long enough for the server to be quiet, and for a sandbox to be started ahead.
+const rest = time.Second
 
 func latency(ctx context.Context, target *project, chosen options, result *report) error {
 	if _, err := target.deploy(ctx, "load-warm", "warm", 4); err != nil {
@@ -40,15 +40,17 @@ func latency(ctx context.Context, target *project, chosen options, result *repor
 	if err := coldStarts(ctx, target, "cold", chosen.cold, 0, result); err != nil {
 		return err
 	}
-	// Information, without a budget: on a quiet server, a start finds cold caches, and a sandbox
-	// started ahead.
-	return coldStarts(ctx, target, "cold_quiet", min(chosen.cold, quietStarts), time.Second, result)
+	if err := coldStarts(ctx, target, "cold_quiet", chosen.cold, rest, result); err != nil {
+		return err
+	}
+	// A sandbox started ahead has no declared destination, so that this version starts its own.
+	return coldStarts(ctx, target, "cold_alone", chosen.cold, rest, result, "example.com:443")
 }
 
 // coldStarts changes a secret before each call: the service then replaces the processes of the
 // function. The function itself says that its process is new. pause comes before each call.
-func coldStarts(ctx context.Context, target *project, name string, count int, pause time.Duration, result *report) error {
-	if _, err := target.deploy(ctx, "load-cold", "cold", 1); err != nil {
+func coldStarts(ctx context.Context, target *project, name string, count int, pause time.Duration, result *report, tcp ...string) error {
+	if _, err := target.deploy(ctx, "load-cold", "cold", 1, tcp...); err != nil {
 		return err
 	}
 	durations := make([]time.Duration, 0, count)

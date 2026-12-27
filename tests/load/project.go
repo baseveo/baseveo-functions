@@ -106,14 +106,14 @@ func (target *project) admin(ctx context.Context, method, path string, body, int
 }
 
 // deploy gives the number of the version it made active.
-func (target *project) deploy(ctx context.Context, name, text string, processes int) (string, error) {
+func (target *project) deploy(ctx context.Context, name, text string, processes int, tcp ...string) (string, error) {
 	source := fmt.Sprintf(code, text)
 	var made struct {
 		ActiveVersion int `json:"active_version"`
 	}
 	target.deployed[name] = true
 	err := target.admin(ctx, http.MethodPut, name, map[string]any{
-		"settings": map[string]any{"access": "key", "processes": processes}, "bundle": source, "sources": map[string]string{"index.js": source},
+		"settings": map[string]any{"access": "key", "processes": processes, "tcp": tcp}, "bundle": source, "sources": map[string]string{"index.js": source},
 	}, &made)
 	return strconv.Itoa(made.ActiveVersion), err
 }
