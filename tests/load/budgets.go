@@ -31,7 +31,7 @@ var budgets = map[string]budget{
 			"auth_p50_us": 15_000, "auth_p95_us": 40_000, "auth_p99_us": 80_000,
 			"cold_p50_us": 200_000, "cold_p95_us": 500_000, "cold_p99_us": 900_000,
 			"cold_quiet_p50_us": 200_000, "cold_quiet_p95_us": 500_000, "cold_quiet_p99_us": 900_000,
-			// cold_alone has no budget here yet: the contract must set it before its measure.
+			"cold_alone_p50_us": 800_000, "cold_alone_p95_us": 1_000_000, "cold_alone_p99_us": 1_600_000,
 		}),
 		minimums: map[string]int64{"successful_rps": 150, "seconds": 3600, "concurrent": 100},
 	},
