@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,20 +41,66 @@ func TestASpareIsForAVersionThatAsksForNothingSpecial(t *testing.T) {
 
 func TestACallThatNeedsAPlaceWaitsForAStartUnderWay(t *testing.T) {
 	manager := New(Settings{Processes: 2, Spares: 2}, nil, slog.New(slog.DiscardHandler))
+	take := func() string {
+		box, err := manager.takeSpare(t.Context(), nil)
+		require.NoError(t, err)
+		if box == nil {
+			return ""
+		}
+		return box.id
+	}
 	starting, ready := &spare{ready: make(chan struct{})}, &spare{ready: make(chan struct{}), box: &process{id: "ready", exited: make(chan struct{})}}
 	close(ready.ready)
 	manager.spares = []*spare{starting, ready}
 	assert.Equal(t, 1, manager.Counts().Spare)
-	assert.Equal(t, "ready", manager.takeSpare().id, "one that is ready comes first")
+	assert.Equal(t, "ready", take(), "one that is ready comes first")
+
+	over := make(chan time.Time, 1)
+	over <- time.Now()
+	_, err := manager.takeSpare(t.Context(), over)
+	require.ErrorIs(t, err, ErrUnavailable, "a start that hangs holds no call longer than it may wait")
+	left, leave := context.WithCancel(t.Context())
+	leave()
+	_, err = manager.takeSpare(left, nil)
+	require.ErrorIs(t, err, context.Canceled)
+
 	starting.box = &process{id: "started", exited: make(chan struct{})}
 	close(starting.ready)
-	assert.Equal(t, "started", manager.takeSpare().id)
-	assert.Nil(t, manager.takeSpare(), "each is given once")
+	assert.Equal(t, "started", take(), "it stays for the next call")
+	assert.Empty(t, take(), "each is given once")
 
 	failed := &spare{ready: make(chan struct{})}
 	close(failed.ready)
 	manager.spares = []*spare{failed}
-	assert.Nil(t, manager.takeSpare(), "a start that failed leaves the call to start its own")
+	assert.Empty(t, take(), "a start that failed leaves the call to start its own")
+	manager.putBack(failed)
+	assert.Empty(t, manager.spares)
+}
+
+func TestASpareIsNeverGivenTwice(t *testing.T) {
+	manager := New(Settings{Processes: 100, Spares: 100}, nil, slog.New(slog.DiscardHandler))
+	for range 100 {
+		one := &spare{ready: make(chan struct{}), box: &process{exited: make(chan struct{})}}
+		manager.spares = append(manager.spares, one)
+		time.AfterFunc(time.Millisecond, func() { close(one.ready) })
+	}
+	given := make(chan *process, 400)
+	var calls sync.WaitGroup
+	for range 400 {
+		calls.Go(func() {
+			box, _ := manager.takeSpare(t.Context(), nil)
+			given <- box
+		})
+	}
+	calls.Wait()
+	close(given)
+	seen := map[*process]bool{}
+	for box := range given {
+		assert.False(t, box != nil && seen[box])
+		seen[box] = true
+	}
+	delete(seen, nil)
+	assert.Len(t, seen, 100)
 }
 
 // standIn answers on a socket as sandbox/spare.js does.

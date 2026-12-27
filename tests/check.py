@@ -264,6 +264,24 @@ for name, settings in (("ahead-memory", {"memory_mib": 128}), ("ahead-tcp", {"tc
 deploy("ahead-assets", "assets", assets={"mail/hello.html": base64.b64encode(b"<p>ahead</p>").decode()})
 there, used = spare(), metric("spares_used_total")
 check("a spare gets the files of its function", there and function("ahead-assets")[2] == b"<p>ahead</p>" and metric("spares_used_total") == used + 1)
+# Hostile code, while its sandbox gives it its environment
+admin("functions/intrude/secrets", {"secrets": {"SECRET": "of-intrude"}}, method="PATCH")
+deploy("intrude")
+there, used = spare(), metric("spares_used_total")
+seen = function("intrude")[2]
+check("a function cannot start its process again while it loads", there and seen["secret"] == "of-intrude" and "200" not in seen["again"] and metric("spares_used_total") == used + 1, seen)
+check("the environment of its first process holds no secret", "of-intrude" not in seen["first"], seen)
+several = [f"several-{number}" for number in range(6)]
+for name in several:
+    admin(f"functions/{name}/secrets", {"secrets": {"SECRET": f"of-{name}"}}, method="PATCH")
+    deploy(name, "intrude")
+there, used, mixed = spare(), metric("spares_used_total"), []
+for _ in range(5):
+    for name in several:
+        cold(name)
+    with concurrent.futures.ThreadPoolExecutor(12) as executor:
+        mixed += [(name, seen) for name, (code, _, seen, _) in zip(several * 2, executor.map(function, several * 2)) if code != 200 or seen["secret"] != f"of-{name}" or seen["changed"]]
+check("functions that start at once each get their own secret", there and not mixed and metric("spares_used_total") > used, mixed[:3])
 deploy("ahead-throws", bundle="if (Deno.env.get('BREAK')) throw new Error('broken by its secret'); export default () => new Response('ok')", source="count")
 admin("functions/ahead-throws/secrets", {"secrets": {"BREAK": "1"}}, method="PATCH")
 there = spare()
