@@ -145,13 +145,13 @@ func (manager *Manager) fill(one *spare) {
 }
 
 // takeSpare gives a spare to the caller alone, with its place in manager.total, or nil. When only
-// starts under way are left, it waits for the oldest: a new start would end later.
-func (manager *Manager) takeSpare() *process {
+// starts under way are left, it waits for the oldest: a new start would end later. It waits no longer than the call may.
+func (manager *Manager) takeSpare(ctx context.Context, timeout <-chan time.Time) (*process, error) {
 	for {
 		manager.mutex.Lock()
 		if len(manager.spares) == 0 {
 			manager.mutex.Unlock()
-			return nil
+			return nil, nil
 		}
 		index := max(0, slices.IndexFunc(manager.spares, (*spare).isReady))
 		one := manager.spares[index]
@@ -161,14 +161,32 @@ func (manager *Manager) takeSpare() *process {
 		case manager.spareTaken <- struct{}{}:
 		default:
 		}
-		<-one.ready
+		select {
+		case <-one.ready:
+		case <-timeout:
+			manager.putBack(one)
+			return nil, ErrUnavailable
+		case <-ctx.Done():
+			manager.putBack(one)
+			return nil, ctx.Err()
+		}
 		if one.box == nil {
 			continue
 		}
 		if one.box.alive() {
-			return one.box
+			return one.box, nil
 		}
 		manager.drop(one.box)
+	}
+}
+
+// putBack leaves to another call a spare that nothing was given to.
+func (manager *Manager) putBack(one *spare) {
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	// A start that failed has given its place back already.
+	if !one.isReady() || one.box != nil {
+		manager.spares = append(manager.spares, one)
 	}
 }
 

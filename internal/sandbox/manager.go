@@ -256,7 +256,11 @@ func (manager *Manager) open(ctx context.Context, one *pool, timeout <-chan time
 		return nil, err
 	}
 	if manager.fitsSpare(one.target.Settings, one.values) {
-		if box := manager.takeSpare(); box != nil {
+		box, err := manager.takeSpare(ctx, timeout)
+		if err != nil {
+			return nil, err
+		}
+		if box != nil {
 			if err := box.adopt(starting, one.code, one.values); err != nil {
 				manager.drop(box)
 				return nil, err
