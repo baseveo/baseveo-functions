@@ -28,6 +28,8 @@ type Config struct {
 	AllowedHosts []string
 	// Processes is how many sandboxes run at once, all functions together.
 	Processes int
+	// Spares is how many sandboxes are started ahead, among Processes.
+	Spares    int
 	Maximums  functions.Maximums
 	Retention time.Duration
 }
@@ -98,6 +100,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return value
 	}
 	settings.Processes = number("FUNCTIONS_PROCESSES", DefaultMaximums.Processes, 1, 1000)
+	settings.Spares = number("FUNCTIONS_SPARES", 1, 0, settings.Processes)
 	settings.Maximums = functions.Maximums{
 		Timeout:   duration("FUNCTIONS_MAX_TIMEOUT", DefaultMaximums.Timeout, time.Second, time.Hour),
 		CPU:       duration("FUNCTIONS_MAX_CPU", DefaultMaximums.CPU, 50*time.Millisecond, time.Hour),

@@ -158,6 +158,7 @@ The proxy resolves the name, checks every address it got, and connects to the ad
 - It sees its own code and secrets, and nothing of the service, of the host or of another process.
 - Imports, from npm and JSR too, are resolved, locked and bundled when the function is deployed. A running function downloads no code.
 - A process belongs to one version, with its settings and secrets. It is replaced when one of them changes, after one hour, above 80 % of its memory, and after any call that was cut.
+- A sandbox may be started ahead, before a function needs it. Until then it holds no code and no secret. It gets those of one function, once, and serves only that function until it is destroyed. Its isolation and its limits are those of any other process.
 
 ### Reuse between calls
 
@@ -174,6 +175,7 @@ With `"context": "request"`, each call gets a new JavaScript context, which is t
 | Time per call, `timeout_seconds` | 150 s | up to 15 minutes; a client that waits gets its answer in 150 s at most |
 | Processes per function and instance, `processes` | 4 | up to the total of the service |
 | Processes of all functions, per instance | 8 | |
+| Sandboxes started ahead, per instance, among the 8 | 1, when there is room | |
 | CPU per process | 1 core | |
 | Stop when idle | 5 minutes | |
 | Request body | 10 MiB | |
@@ -188,6 +190,8 @@ With `"context": "request"`, each call gets a new JavaScript context, which is t
 The operator can change the maximums, and gives all functions together a total of memory, so that PostgreSQL and the other services keep their share. Limits count per instance: two instances accept twice as much.
 
 Memory and CPU are limited by the host with cgroups v2, not by Deno. The CPU time of a call is measured from outside the sandbox, and a call that never yields is stopped too.
+
+A sandbox started ahead leaves its place to a call that needs it. It serves the versions with the default memory, no `tcp` and the context `process`. The others start when they are called, as do those with a secret that Deno reads only at its start, such as `TZ`, `NODE_OPTIONS` or `HTTPS_PROXY`.
 
 What functions send to the project's API has its own limit in the gateway, 60,000 requests per minute for all of them, instead of the limit of one client address.
 

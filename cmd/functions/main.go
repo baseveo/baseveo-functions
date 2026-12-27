@@ -144,6 +144,12 @@ func serve() error {
 		return fmt.Errorf("create gateway guard: %w", err)
 	}
 
+	// A spare is for the functions that ask for nothing special.
+	usual, err := functions.Settings{}.Complete(settings.Maximums)
+	if err != nil {
+		return fmt.Errorf("default settings of a function: %w", err)
+	}
+
 	store := postgres.NewStore(pool)
 	var manager *sandbox.Manager
 	var instance *service.Service
@@ -157,6 +163,7 @@ func serve() error {
 				AllowedHosts: settings.AllowedHosts, Connections: 32, Refused: func() { instance.Metrics.ConnectionRefused() },
 			},
 			Processes: settings.Processes, Waiting: 100, Wait: 5 * time.Second,
+			Spares: settings.Spares, SpareMemoryMiB: usual.MemoryMiB,
 			Idle: 5 * time.Minute, Age: time.Hour, Body: maximumBody,
 		}, load, logger)
 		return manager
@@ -183,6 +190,7 @@ func serve() error {
 		}
 	}()
 	go manager.Sweep(stopping)
+	go manager.KeepSpares(stopping)
 	go func() {
 		slog.Info("listening", "address", server.Addr, "processes", settings.Processes)
 		failed <- server.ListenAndServe()

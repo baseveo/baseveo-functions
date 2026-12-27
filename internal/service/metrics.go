@@ -234,10 +234,12 @@ func (metrics *Metrics) text(processes sandbox.Counts) string {
 	}{
 		{"processes", "gauge", "Sandboxes that run.", int64(processes.Live)},
 		{"processes_busy", "gauge", "Sandboxes that serve a call.", int64(processes.Busy)},
+		{"processes_spare", "gauge", "Sandboxes started ahead, for no function yet.", int64(processes.Spare)},
 		{"processes_maximum", "gauge", "Sandboxes that may run at once.", int64(processes.Maximum)},
 		{"processes_memory_bytes", "gauge", "Memory that sandboxes use now.", processes.Memory},
 		{"waiting_calls", "gauge", "Calls that wait for a process.", int64(processes.Waiting)},
 		{"processes_started_total", "counter", "Sandboxes started.", int64(processes.Started)},
+		{"spares_used_total", "counter", "Sandboxes started ahead that a function got.", int64(processes.Adopted)},
 		{"processes_failed_total", "counter", "Sandboxes that did not start.", int64(processes.Failed)},
 		{"processes_stopped_total", "counter", "Sandboxes stopped, whatever the reason.", int64(processes.Discarded)},
 		{"refused_connections_total", "counter", "Connections of functions to a destination they may not reach.", metrics.refusals},

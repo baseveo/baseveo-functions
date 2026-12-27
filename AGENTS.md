@@ -19,7 +19,7 @@ The service that runs edge functions. How it works and how to configure it in `R
 - `cmd/functions/main.go`: start-up (root step, checks, probe), wiring, stop
 - `internal/api`: routes, access rule, headers in and out
 - `internal/service`: active versions, secrets, async calls, schedules, records, metrics
-- `internal/sandbox`: `host.go` (privileges, cgroups), `process.go` (one gVisor sandbox), `manager.go` (which process takes a call), `invoke.go` (one call), `inside.go` (first process of the sandbox), `permissions.go` (what Deno allows)
+- `internal/sandbox`: `host.go` (privileges, cgroups), `process.go` (one gVisor sandbox), `manager.go` (which process takes a call), `spare.go` (sandboxes started ahead), `invoke.go` (one call), `inside.go` (first process of the sandbox), `permissions.go` (what Deno allows)
 - `internal/egress`: the only way out of a sandbox
 - `internal/postgres`: storage; `migrations/` is embedded, and a released file never changes
 - `sandbox/`: the JavaScript around a function, in the sandbox
