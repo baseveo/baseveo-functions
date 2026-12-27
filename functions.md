@@ -300,7 +300,7 @@ Time from the gateway's reception to the last byte, waiting included, for a func
 | Warm, signed in | 10 / 25 / 50 ms | 15 / 40 / 80 ms |
 | Cold, API key | 100 / 300 / 500 ms | 200 / 500 / 900 ms |
 | Cold on a quiet server, API key | 100 / 300 / 500 ms | 200 / 500 / 900 ms |
-| Cold without a sandbox started ahead, API key | 400 / 600 / 900 ms | not set yet |
+| Cold without a sandbox started ahead, API key | 400 / 600 / 900 ms | 800 / 1000 / 1600 ms |
 | Successful calls per second, for 60 minutes | 500 | 150 |
 
 The three cold lines are three cases:
@@ -326,7 +326,7 @@ A trial on a rented amd64 server of 4 vCPU and 8 GB, on 27 December 2026, is why
 
 Before 1.0, still to do:
 
-1. **Measures on rented machines**, both architectures and both sizes, with the load generator on another machine: at least 10,000 warm calls and 500 cold starts for each line, 60 minutes at the target rate, 100 calls at once, then 24 hours. Versions, commands and raw results are kept. The cold lines are the ones at risk, and the budget that is not set yet must be before its measure.
+1. **Measures on rented machines**, both architectures and both sizes, with the load generator on another machine: at least 10,000 warm calls and 500 cold starts for each line, 60 minutes at the target rate, 100 calls at once, then 24 hours. Versions, commands and raw results are kept. The cold lines are the ones at risk.
 2. **An independent review** of the isolation.
 
 ## Out of scope for 1.0
