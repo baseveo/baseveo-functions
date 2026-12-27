@@ -6,9 +6,13 @@ ARG VERSION=dev
 # Only tests/ sets it.
 ARG TAGS=
 WORKDIR /source
+# The modules of go.mod, checked against go.sum: downloaded again only when one of them changes.
+COPY go.mod go.sum ./
+RUN go mod download
 COPY . .
-# Dependencies come from vendor/: the build downloads no module, baseveo-go included.
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=vendor -trimpath -tags="$TAGS" -ldflags="-s -w -X main.version=${VERSION}" -o /out/functions ./cmd/functions
+# vendor/ only exists in this stage: it holds what the binary is built from, licenses included.
+RUN go mod vendor
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -tags="$TAGS" -ldflags="-s -w -X main.version=${VERSION}" -o /out/functions ./cmd/functions
 RUN mkdir -p /out/licenses/go && cp LICENSE /out/licenses/ && cp /usr/local/go/LICENSE /out/licenses/go/ && \
     find vendor -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' -o -iname 'PATENTS*' \) \
         ! -name '*.go' -exec cp --parents {} /out/licenses/ \;
