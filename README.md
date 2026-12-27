@@ -7,7 +7,7 @@ The service that runs the edge functions of a Baseveo project, on port 8006. The
 ## How a call runs
 
 1. The gateway checks the credentials and forwards the call with the identity of the caller and the secret of this service.
-2. The service applies the access rule of the active version, then takes a process of that version that is free, or starts one.
+2. The service applies the access rule of the active version, then takes a process of that version that is free, gives the version a sandbox started ahead, or starts one.
 3. The process is Deno in a gVisor sandbox (`runsc`, `systrap`), without a network: a loopback and Unix sockets. `HTTP_PROXY` and `HTTPS_PROXY` lead to `internal/egress`, which resolves each name, checks every address and connects to the one it checked.
 4. The answer is streamed. The process takes no other call before the work of `context.waitUntil` is over.
 
@@ -36,6 +36,7 @@ It starts as root with `CHOWN`, `SETGID` and `SETUID`, only to give its cgroup t
 | `GATEWAY_ADDRESS` | `gateway:8000` | where functions reach the project's API |
 | `PORT` | `8006` | |
 | `FUNCTIONS_PROCESSES` | `8` | processes at once, all functions together |
+| `FUNCTIONS_SPARES` | `1` | how many of them are started ahead, for the next function that needs one; `0` for none |
 | `FUNCTIONS_ALLOWED_HOSTS` | any public host | the only names that functions reach with HTTP; `.example.com` allows every name below it |
 | `FUNCTIONS_MAX_TIMEOUT` | `15m` | longest time that a function may ask for |
 | `FUNCTIONS_MAX_CPU` | `30s` | longest CPU time |
@@ -67,8 +68,9 @@ level=INFO msg="function secrets changed" function=hello by=service_role names=[
 | `calls_total` | `function`, `trigger`, `result` | `result` is `ok`, the error of the call, `function_busy` or `functions_unavailable` |
 | `call_duration_seconds`, `call_wait_seconds` | `function` | histograms of the calls that started |
 | `cold_starts_total`, `cpu_seconds_total` | `function` | |
-| `processes`, `processes_busy`, `processes_maximum`, `processes_memory_bytes` | | now |
+| `processes`, `processes_busy`, `processes_spare`, `processes_maximum`, `processes_memory_bytes` | | now |
 | `processes_started_total`, `processes_failed_total`, `processes_stopped_total` | | |
+| `spares_used_total` | | cold starts that found a sandbox started ahead |
 | `waiting_calls` | | now |
 | `deployments_total`, `deployments_failed_total` | `reason`, for those that failed | |
 | `refused_connections_total` | | destinations that functions may not reach |
@@ -105,7 +107,7 @@ go run ./tests/load -machine reference -report report.json \
   -watch "ssh root@10.0.0.2 docker stats --no-stream"
 ```
 
-It takes about 1 hour 15 minutes: 10,000 warm calls, as many signed in, 500 cold starts, changes of version, 100 calls at once, one hour at the target rate, then a crash. `-duration 24h` is the endurance run. The times include the network between the two machines, so they are never better than what the contract counts. `docker kill` does not replace the `-crash` command: Docker does not start again what it was told to stop.
+It takes about 1 hour 15 minutes: 10,000 warm calls, as many signed in, 500 cold starts one after the other, 200 more with a second of rest before each (`cold_quiet`, which has no budget), changes of version, 100 calls at once, one hour at the target rate, then a crash. `-duration 24h` is the endurance run. The times include the network between the two machines, so they are never better than what the contract counts. `docker kill` does not replace the `-crash` command: Docker does not start again what it was told to stop.
 
 ## Deno and gVisor
 

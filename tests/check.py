@@ -156,6 +156,7 @@ check("no header of the platform is shown", not [name for name in answer["header
 forged = base64.b64encode(json.dumps({"user": {"id": "mallory"}}).encode()).decode()
 check("a client cannot name the user", function("echo", b"", headers={**VISITOR, "Baseveo-Context": forged})[2]["user"] is None)
 check("a client cannot end a call", function("echo", b"", headers={**VISITOR, "Baseveo-Control": "end"})[2]["length"] == 0)
+check("a client cannot start a process again", function("echo", b'{"SECRET":"x"}', headers={**VISITOR, "Baseveo-Control": "start"})[2]["length"] == 14)
 check("an unknown function is 404", function("absent")[0] == 404)
 check("a request without the gateway's secret is refused", call("/echo", headers={"X-Baseveo-Gateway-Secret": "x" * 44})[0] == 401)
 check("a function written with Deno.serve", function("serve/a/b")[2] == b"served /a/b")
@@ -226,6 +227,54 @@ with tempfile.TemporaryDirectory() as out:
         with open(f"{out}/index.js") as file:
             deploy("packages", bundle=file.read())
         check("packages of npm and jsr, and a shared file", function("packages")[2] == {"hex": "61", "text": "hello"}, function("packages"))
+
+# Started ahead
+
+
+def metric(name):
+    return int(re.search(rf"^baseveo_functions_{name} (\d+)$", call("/admin/metrics", headers=ADMIN)[2].decode(), re.M)[1])
+
+
+def cold(name):
+    admin(f"functions/{name}/secrets", {"secrets": {"ROUND": str(time.time())}}, method="PATCH")
+
+
+def spare():
+    """Waits until a sandbox started ahead is there. It takes only a place that nothing uses, so
+    the idle processes of the functions called before go first, with a new secret."""
+    for one in admin("functions")[2]["functions"]:
+        cold(one["name"])
+    for _ in range(600):
+        if metric("processes_spare"):
+            return True
+        time.sleep(0.1)
+
+
+admin("functions/ahead/secrets", {"secrets": {"SECRET": "of-ahead"}}, method="PATCH")
+deploy("ahead", "escape")
+there, used = spare(), metric("spares_used_total")
+seen = function("ahead", [])[2]
+check("a function gets a sandbox started ahead", there and metric("spares_used_total") == used + 1, (there, used, metric("spares_used_total")))
+check("with its own secrets only, that it cannot change", seen["secret"] == '"of-ahead"' and "of-escape" not in seen["environment"], seen)
+check("and nothing of its code can be written", seen["writeCode"].startswith("refused"), seen)
+for name, settings in (("ahead-memory", {"memory_mib": 128}), ("ahead-tcp", {"tcp": ["example.com:80"]}), ("ahead-fresh", {"context": "request"})):
+    deploy(name, "count", **settings)
+    there, used = spare(), metric("spares_used_total")
+    check(f"{name}: what a spare cannot give starts by itself", there and function(name)[2]["calls"] == 1 and metric("spares_used_total") == used, used)
+deploy("ahead-assets", "assets", assets={"mail/hello.html": base64.b64encode(b"<p>ahead</p>").decode()})
+there, used = spare(), metric("spares_used_total")
+check("a spare gets the files of its function", there and function("ahead-assets")[2] == b"<p>ahead</p>" and metric("spares_used_total") == used + 1)
+deploy("ahead-throws", bundle="if (Deno.env.get('BREAK')) throw new Error('broken by its secret'); export default () => new Response('ok')", source="count")
+admin("functions/ahead-throws/secrets", {"secrets": {"BREAK": "1"}}, method="PATCH")
+there = spare()
+code, _, answer, _ = function("ahead-throws")
+seen = recorded("ahead-throws", lambda one: "broken by its secret" in (one.get("output") or ""))
+check("a function that stops while it loads is 502, and says why to its administrator", there and code == 502 and answer["error"] == "function_crashed" and seen, (there, code, answer, seen))
+times = []
+for _ in range(20):
+    spare()
+    times.append(function("ahead-assets")[3])
+print("info cold, with a spare:           ", percentiles(times))
 
 # Changes
 deploy("change", "count")

@@ -11,6 +11,14 @@ const list = (path: string) => [...Deno.readDirSync(path)].map((entry) => entry.
 
 export default async (request: Request) => {
   const targets: [string, number][] = await request.json();
+  // The request that gives a spare its function, sent again by the function itself.
+  await attempt(async () => {
+    const connection = await Deno.connect({ transport: "unix", path: "/run/call/in.sock" });
+    const body = '{"SECRET":"changed"}';
+    await connection.write(new TextEncoder().encode(`POST / HTTP/1.1\r\nHost: function\r\nBaseveo-Control: start\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`));
+    await connection.read(new Uint8Array(100));
+    connection.close();
+  });
   const results: Record<string, string> = {
     secret: await attempt(() => Deno.env.get("SECRET")),
     environment: await attempt(() => Deno.env.toObject()),

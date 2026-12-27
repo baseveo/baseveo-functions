@@ -61,6 +61,10 @@ type Settings struct {
 	Idle time.Duration
 	// Age is how long a process serves before another one replaces it.
 	Age time.Duration
+	// Spares is how many sandboxes wait for a function, started ahead, when there is room.
+	Spares int
+	// SpareMemoryMiB is their memory: only the versions that ask for as much can use them.
+	SpareMemoryMiB int
 	// Body bounds a request and an answer.
 	Body int64
 }
@@ -94,6 +98,11 @@ type Manager struct {
 	live   map[*process]struct{}
 	closed bool
 	counts Counts
+	spares []*spare
+	// spareAfter is when the next spare may start.
+	spareAfter time.Time
+
+	spareTaken chan struct{}
 }
 
 // Counts are what the metrics show of the processes.
@@ -101,6 +110,8 @@ type Counts struct {
 	Live, Started, Failed, Discarded, Waiting int
 	// Busy are the live ones that serve a call, and Maximum is how many may live.
 	Busy, Maximum int
+	// Spare are the live ones that wait for a function, and Adopted is how many got one.
+	Spare, Adopted int
 	// Memory is what the live ones use now, in bytes.
 	Memory int64
 }
@@ -110,6 +121,7 @@ func New(settings Settings, load Load, logger *slog.Logger) *Manager {
 	return &Manager{
 		settings: settings, load: load, logger: logger,
 		total: make(chan struct{}, settings.Processes), pools: map[key]*pool{}, live: map[*process]struct{}{},
+		spareTaken: make(chan struct{}, 1),
 	}
 }
 
@@ -222,14 +234,8 @@ func (manager *Manager) take(ctx context.Context, one *pool) (box *process, cold
 			}
 			manager.discard(one, box)
 		case one.slots <- struct{}{}:
-			if err := manager.reserve(ctx, timeout.C); err != nil {
-				<-one.slots
-				return nil, false, err
-			}
-			// A client that leaves does not cancel the start: the next call uses the process.
-			box, err := manager.startIn(context.WithoutCancel(ctx), one)
+			box, err := manager.open(ctx, one, timeout.C)
 			if err != nil {
-				<-manager.total
 				<-one.slots
 				return nil, true, err
 			}
@@ -242,7 +248,38 @@ func (manager *Manager) take(ctx context.Context, one *pool) (box *process, cold
 	}
 }
 
-func (manager *Manager) startIn(ctx context.Context, one *pool) (*process, error) {
+// open gives a new process of a version: a spare that becomes one, or else one that starts now.
+func (manager *Manager) open(ctx context.Context, one *pool, timeout <-chan time.Time) (*process, error) {
+	// A client that leaves does not cancel the start: the next call uses the process.
+	starting := context.WithoutCancel(ctx)
+	if err := manager.prepare(starting, one); err != nil {
+		return nil, err
+	}
+	if manager.fitsSpare(one.target.Settings, one.values) {
+		if box := manager.takeSpare(); box != nil {
+			if err := box.adopt(starting, one.code, one.values); err != nil {
+				manager.drop(box)
+				return nil, err
+			}
+			manager.mutex.Lock()
+			manager.counts.Adopted++
+			manager.mutex.Unlock()
+			return box, nil
+		}
+	}
+	if err := manager.reserve(ctx, timeout); err != nil {
+		return nil, err
+	}
+	box, err := manager.launch(starting, one.target, one.code, one.values)
+	if err != nil {
+		<-manager.total
+		return nil, err
+	}
+	return box, nil
+}
+
+// prepare reads the code and the environment of a version, once for all its processes.
+func (manager *Manager) prepare(ctx context.Context, one *pool) error {
 	one.codeOnce.Do(func() {
 		var code Code
 		if code, one.values, one.codeErr = manager.load(ctx, one.target); one.codeErr == nil {
@@ -259,9 +296,14 @@ func (manager *Manager) startIn(ctx context.Context, one *pool) (*process, error
 			one.retired = true
 		}
 		manager.mutex.Unlock()
-		return nil, fmt.Errorf("%w: load %s: %w", ErrUnavailable, one.target.Function, err)
+		return fmt.Errorf("%w: load %s: %w", ErrUnavailable, one.target.Function, err)
 	}
-	box, err := manager.start(ctx, one.target, one.code, one.values)
+	return nil
+}
+
+// launch starts a process in a place that the caller holds, and counts it.
+func (manager *Manager) launch(ctx context.Context, target Target, code string, environment map[string]string) (*process, error) {
+	box, err := manager.start(ctx, target, code, environment)
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
 	if err != nil {
@@ -283,7 +325,8 @@ func (manager *Manager) reserve(ctx context.Context, timeout <-chan time.Time) e
 			return nil
 		default:
 		}
-		if manager.evict() {
+		// A spare first, even one about to be ready: no function loses its process for it.
+		if manager.evictSpare() || !manager.spareSoon() && manager.evict() {
 			continue
 		}
 		select {
@@ -322,6 +365,13 @@ func (manager *Manager) every() []*pool {
 }
 
 func (manager *Manager) discard(one *pool, box *process) {
+	manager.drop(box)
+	<-one.slots
+	manager.removeCode(one)
+}
+
+// drop stops a process and gives its place back.
+func (manager *Manager) drop(box *process) {
 	if err := box.stop(); err != nil {
 		manager.logger.Error("a process did not stop cleanly", "process", box.id, "error", err)
 	}
@@ -330,8 +380,6 @@ func (manager *Manager) discard(one *pool, box *process) {
 	manager.counts.Discarded++
 	manager.mutex.Unlock()
 	<-manager.total
-	<-one.slots
-	manager.removeCode(one)
 }
 
 // giveBack lets the next call use the process, unless it has served enough.
@@ -406,7 +454,12 @@ func (manager *Manager) Counts() Counts {
 		counts.Waiting += len(one.waiting)
 		idle += len(one.idle)
 	}
-	counts.Busy = max(0, counts.Live-idle)
+	for _, one := range manager.spares {
+		if one.isReady() {
+			counts.Spare++
+		}
+	}
+	counts.Busy = max(0, counts.Live-idle-counts.Spare)
 	live := slices.Collect(maps.Keys(manager.live))
 	manager.mutex.Unlock()
 	// Read without the lock, which calls need. A process that stopped meanwhile counts for nothing.

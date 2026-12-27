@@ -13,6 +13,9 @@ import (
 // settled is longer than the 5 seconds in which every instance follows a change.
 const settled = 6 * time.Second
 
+// quietStarts is how many cold starts are measured with a pause before each.
+const quietStarts = 200
+
 func latency(ctx context.Context, target *project, chosen options, result *report) error {
 	if _, err := target.deploy(ctx, "load-warm", "warm", 4); err != nil {
 		return err
@@ -34,12 +37,17 @@ func latency(ctx context.Context, target *project, chosen options, result *repor
 		}
 		distributionOf(durations).keep(name, result)
 	}
-	return coldStarts(ctx, target, chosen.cold, result)
+	if err := coldStarts(ctx, target, "cold", chosen.cold, 0, result); err != nil {
+		return err
+	}
+	// Information, without a budget: on a quiet server, a start finds cold caches, and a sandbox
+	// started ahead.
+	return coldStarts(ctx, target, "cold_quiet", min(chosen.cold, quietStarts), time.Second, result)
 }
 
 // coldStarts changes a secret before each call: the service then replaces the processes of the
-// function. The function itself says that its process is new.
-func coldStarts(ctx context.Context, target *project, count int, result *report) error {
+// function. The function itself says that its process is new. pause comes before each call.
+func coldStarts(ctx context.Context, target *project, name string, count int, pause time.Duration, result *report) error {
 	if _, err := target.deploy(ctx, "load-cold", "cold", 1); err != nil {
 		return err
 	}
@@ -52,6 +60,7 @@ func coldStarts(ctx context.Context, target *project, count int, result *report)
 		if err := target.admin(ctx, http.MethodPatch, "load-cold/secrets", change, nil); err != nil {
 			return err
 		}
+		time.Sleep(pause)
 		answer := target.call(ctx, "load-cold", nil)
 		if answer.status != http.StatusOK {
 			return fmt.Errorf("a cold call answered %d", answer.status)
@@ -60,7 +69,7 @@ func coldStarts(ctx context.Context, target *project, count int, result *report)
 			durations = append(durations, answer.duration)
 		}
 	}
-	distributionOf(durations).keep("cold", result)
+	distributionOf(durations).keep(name, result)
 	return nil
 }
 

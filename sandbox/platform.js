@@ -1,4 +1,4 @@
-// What both entry points share: loading the function, and answering one call with it.
+// What the entry points share: loading the function, and answering one call with it.
 const realServe = Deno.serve;
 
 /** Serves the calls that the service sends, on the only socket it opens. */
@@ -75,6 +75,16 @@ const mark = new TextEncoder().encode("\u0000\n");
 export function end(succeeded) {
   Deno.stdout.writeSync(mark);
   return new Response(null, { headers: succeeded ? {} : { "baseveo-error": "background_failed" } });
+}
+
+/** Answers the calls of a function whose context is reused, one at a time. */
+export function answers(handler) {
+  let call = new Call();
+  return async (request) => {
+    if (isEnd(request)) return end(await call.settled());
+    call = new Call();
+    return call.answer(handler, request);
+  };
 }
 
 export const isEnd = (request) => request.headers.get("baseveo-control") === "end";

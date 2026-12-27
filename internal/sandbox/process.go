@@ -110,7 +110,13 @@ func (manager *Manager) start(ctx context.Context, target Target, code string, e
 			err = errors.Join(err, box.stop())
 		}
 	}()
-	for _, folder := range []string{box.folder, calls, bundle} {
+	folders := []string{box.folder, calls, bundle}
+	if code == "" {
+		// A spare has a folder of its own, which its function will fill.
+		code = box.folder + "/function"
+		folders = append(folders, code)
+	}
+	for _, folder := range folders {
 		if err := os.Mkdir(folder, 0o700); err != nil {
 			return nil, err
 		}
