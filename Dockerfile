@@ -19,7 +19,7 @@ RUN mkdir -p /out/licenses/go && cp LICENSE /out/licenses/ && cp /usr/local/go/L
 
 # gVisor and Deno, pinned with their digest. An update of either is a change of its own, checked by
 # tests/ on both architectures.
-FROM debian:12-slim AS runtimes
+FROM debian:13-slim AS runtimes
 ARG TARGETARCH
 ARG GVISOR=20261225.0
 ARG DENO=v2.9.10
@@ -43,7 +43,7 @@ RUN set -eu; \
     ldd /rootfs/bin/deno | grep -o '/[^ ]*' | while read -r lib; do mkdir -p "/rootfs$(dirname "$lib")"; cp -L "$lib" "/rootfs$lib"; done; \
     cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/; touch /rootfs/etc/hosts
 
-FROM debian:12-slim
+FROM debian:13-slim
 RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends ca-certificates tini >/dev/null && \
     rm -rf /var/lib/apt/lists/* && useradd --uid 65532 --no-create-home functions
 COPY --from=runtimes /gvisor /gvisor
