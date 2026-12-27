@@ -290,7 +290,7 @@ A CI deploys without the `service_role` key, which opens the whole project. It h
 
 ## Budgets
 
-Approved for the reference machine: 4 vCPU, 8 GiB of memory and an NVMe disk. Proposed here for the small one: 2 vCPU, 4 GiB and an SSD, with at most 3 processes and 768 MiB for all functions. Isolation is the same on both.
+Approved for two machines. The reference one has 4 vCPU, 8 GiB of memory and an NVMe disk. The small one has 2 vCPU, 4 GiB and an SSD, with at most 3 processes, one of them started ahead, and 768 MiB for all functions. Isolation is the same on both.
 
 Time from the gateway's reception to the last byte, waiting included, for a function that returns 1 KiB of JSON:
 
@@ -299,7 +299,15 @@ Time from the gateway's reception to the last byte, waiting included, for a func
 | Warm, API key | 5 / 15 / 30 ms | 8 / 25 / 50 ms |
 | Warm, signed in | 10 / 25 / 50 ms | 15 / 40 / 80 ms |
 | Cold, API key | 100 / 300 / 500 ms | 200 / 500 / 900 ms |
+| Cold on a quiet server, API key | 100 / 300 / 500 ms | 200 / 500 / 900 ms |
+| Cold without a sandbox started ahead, API key | 400 / 600 / 900 ms | not set yet |
 | Successful calls per second, for 60 minutes | 500 | 150 |
+
+The three cold lines are three cases:
+
+- **Cold**: starts one after the other, faster than sandboxes can be started ahead.
+- **On a quiet server**: a second of rest before each call. It is the usual case, and the slowest start: the caches are cold.
+- **Without a sandbox started ahead**: what a version gets when [a spare cannot serve it](#limits), or when no place is free for one. Measured on a quiet server, with a function that declares a `tcp` destination.
 
 On both: less than 0.1 % of internal errors at that load, back to it 5 seconds after a crash, no growth of memory or processes in 24 hours, and the other services still answer when functions are overloaded.
 
@@ -309,9 +317,16 @@ A budget that is not met is a failure. Changing it needs a written reason, an ap
 
 The first pull requests were checked in GitHub Actions, on amd64 and arm64: the sandbox starts without privileges, the escapes tried are refused, limits hold, nothing is left behind. Those machines are shared, so their times are information, not a result: about 1 ms warm, 17 to 27 ms with a new context, 140 to 220 ms (p50) for a sandbox that starts while several others do, and 34 to 65 MiB for each one.
 
+A trial on a rented amd64 server of 4 vCPU and 8 GB, on 27 December 2026, is why one sandbox starts ahead. Its 200 cold starts for each case are too few for a result:
+
+| p50 / p95 / p99 | None ahead | One ahead |
+| --- | ---: | ---: |
+| Cold | 159 / 245 / 264 ms | 67 / 132 / 141 ms |
+| Cold on a quiet server | 303 / 351 / 354 ms | 25 / 36 / 42 ms |
+
 Before 1.0, still to do:
 
-1. **Measures on rented machines**, both architectures and both sizes, with the load generator on another machine: at least 10,000 warm calls and 500 cold starts for each line, 60 minutes at the target rate, 100 calls at once, then 24 hours. Versions, commands and raw results are kept. The cold line is the one at risk.
+1. **Measures on rented machines**, both architectures and both sizes, with the load generator on another machine: at least 10,000 warm calls and 500 cold starts for each line, 60 minutes at the target rate, 100 calls at once, then 24 hours. Versions, commands and raw results are kept. The cold lines are the ones at risk, and the budget that is not set yet must be before its measure.
 2. **An independent review** of the isolation.
 
 ## Out of scope for 1.0

@@ -107,7 +107,7 @@ go run ./tests/load -machine reference -report report.json \
   -watch "ssh root@10.0.0.2 docker stats --no-stream"
 ```
 
-It takes about 1 hour 15 minutes: 10,000 warm calls, as many signed in, 500 cold starts one after the other, 200 more with a second of rest before each (`cold_quiet`, which has no budget), changes of version, 100 calls at once, one hour at the target rate, then a crash. `-duration 24h` is the endurance run. The times include the network between the two machines, so they are never better than what the contract counts. `docker kill` does not replace the `-crash` command: Docker does not start again what it was told to stop.
+It takes about 1 hour 45 minutes: 10,000 warm calls, as many signed in, 500 cold starts for each of the three cases of the contract (`cold`, `cold_quiet`, `cold_alone`), changes of version, 100 calls at once, one hour at the target rate, then a crash. `-duration 24h` is the endurance run. The times include the network between the two machines, so they are never better than what the contract counts. `docker kill` does not replace the `-crash` command: Docker does not start again what it was told to stop.
 
 ## Deno and gVisor
 
