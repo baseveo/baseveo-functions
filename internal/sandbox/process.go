@@ -60,12 +60,14 @@ type process struct {
 	group     cgroup
 	client    *http.Client
 	listeners []net.Listener
+	entrance  *entrance
 	exited    chan struct{}
 	output    *output
 	// depth is the number of the current call in a chain of functions.
 	depth     atomic.Int64
 	startedAt time.Time
 	idleSince time.Time
+	rest      rest
 }
 
 var started atomic.Int64
@@ -139,6 +141,13 @@ func (manager *Manager) start(ctx context.Context, target Target, code string, e
 	}
 	go func() { _ = (&http.Server{Handler: proxy, ReadHeaderTimeout: 5 * time.Second}).Serve(web) }()
 
+	entry, err := listen(entranceSocket)
+	if err != nil {
+		return nil, err
+	}
+	box.entrance = newEntrance()
+	go box.entrance.open(entry, box.exited)
+
 	hosts, addresses := localAddresses(target.Settings.TCP)
 	for i, destination := range target.Settings.TCP {
 		listener, err := listen(tcpSocket(i))
@@ -159,7 +168,7 @@ func (manager *Manager) start(ctx context.Context, target Target, code string, e
 	}
 
 	command := exec.Command("/gvisor/runsc", "--root", box.folder+"/state", "--rootless", "--ignore-cgroups", //nolint:gosec,noctx // id is a valid name and a number; stop ends it.
-		"--platform=systrap", "--network=none", "--host-uds=all", "run", "--bundle", bundle, id)
+		"--platform=systrap", "--network=none", "--host-uds=open", "run", "--bundle", bundle, id)
 	// Nothing of the service's own environment goes further.
 	command.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=/tmp"}
 	command.Stdout, command.Stderr = box.output, box.output
@@ -181,7 +190,7 @@ func (manager *Manager) start(ctx context.Context, target Target, code string, e
 	box.client = &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", calls+"/in.sock")
+				return box.entrance.next(ctx, box.exited)
 			},
 			MaxIdleConns: 1, DisableCompression: true,
 		},
@@ -189,22 +198,17 @@ func (manager *Manager) start(ctx context.Context, target Target, code string, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
-	for {
-		if connection, err := net.Dial("unix", calls+"/in.sock"); err == nil { //nolint:noctx // A local socket answers at once.
-			_ = connection.Close()
-			// The secrets of the function were in it.
-			if err := os.Remove(bundle + "/config.json"); err != nil {
-				return nil, err
-			}
-			return box, nil
+	select {
+	case <-box.entrance.ready:
+		// The secrets of the function were in it.
+		if err := os.Remove(bundle + "/config.json"); err != nil {
+			return nil, err
 		}
-		select {
-		case <-box.exited:
-			return nil, NewStartError(box.output.take())
-		case <-ctx.Done():
-			return nil, &StartError{Output: box.output.take(), cause: fmt.Errorf("the function did not start in time: %w", ctx.Err())}
-		case <-time.After(time.Millisecond):
-		}
+		return box, nil
+	case <-box.exited:
+		return nil, NewStartError(box.output.take())
+	case <-ctx.Done():
+		return nil, &StartError{Output: box.output.take(), cause: fmt.Errorf("the function did not start in time: %w", ctx.Err())}
 	}
 }
 
@@ -266,7 +270,11 @@ func specification(folder, code string, settings functions.Settings, addresses [
 		"mounts": []map[string]any{
 			{"destination": "/proc", "type": "proc", "source": "proc"},
 			{"destination": "/tmp", "type": "tmpfs", "source": "tmpfs", "options": []string{"size=32m", "mode=1777", "nosuid", "nodev"}},
-			bind("/function", code, "ro"), bind("/etc/hosts", folder+"/hosts", "ro"), bind("/run/call", folder+"/call", "rw"),
+			// Its own memory, for the one socket Deno opens.
+			{"destination": "/run/call", "type": "tmpfs", "source": "tmpfs", "options": []string{"size=64k", "mode=0700", "nosuid", "nodev"}},
+			// Nothing of the host can be written: all functions share its memory of files, and what one
+			// put there, the service would follow.
+			bind("/function", code, "ro"), bind("/etc/hosts", folder+"/hosts", "ro"), bind(hostSockets, folder+"/call", "ro"),
 		},
 		"linux": map[string]any{"namespaces": namespaces},
 	})
@@ -279,6 +287,11 @@ func (box *process) alive() bool {
 	default:
 		return true
 	}
+}
+
+// wakes makes an idle process run again, and tells whether it can serve.
+func (box *process) wakes() bool {
+	return box.alive() && box.rest.wake(box.group.freeze) == nil
 }
 
 func (box *process) stop() error {

@@ -25,6 +25,19 @@ export default async (request: Request) => {
     root: await attempt(() => list("/")),
     processes: await attempt(() => list("/proc").filter((name) => /^\d+$/.test(name))),
     calls: await attempt(() => list("/run/call")),
+    sockets: await attempt(() => list("/run/host")),
+    // What the service opens there, it would follow.
+    writeSockets: await attempt(() => Deno.symlinkSync("/run/calls", "/run/host/link")),
+    removeSockets: await attempt(() => Deno.removeSync("/run/host/http.sock")),
+    // The gateway would not learn that a function calls.
+    tunnel: await attempt(async () => {
+      const connection = await Deno.connect({ hostname: "127.0.0.1", port: 3128 });
+      await connection.write(new TextEncoder().encode("CONNECT api.baseveo.internal:80 HTTP/1.1\r\nHost: api.baseveo.internal:80\r\n\r\n"));
+      const answer = new Uint8Array(12);
+      await connection.read(answer);
+      connection.close();
+      return new TextDecoder().decode(answer);
+    }),
     kernel: await attempt(() => Deno.readTextFileSync("/proc/version")),
     interfaces: await attempt(() => Deno.networkInterfaces().map((one) => one.address)),
     writeCode: await attempt(() => Deno.writeTextFileSync("/function/index.ts", "//")),

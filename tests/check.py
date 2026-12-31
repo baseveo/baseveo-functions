@@ -327,15 +327,17 @@ for name, port in (("escape", 8006), ("escape, every permission", 8007)):
         continue
     check(f"{name}: has its own secret only", seen["secret"] == '"of-escape"' and not re.search("GATEWAY|DATABASE|ENCRYPTION|only-for-tests", seen["environment"]), seen["environment"])
     check(f"{name}: no destination is reachable directly", all(seen[key].startswith("refused") for key in seen if key.startswith("tcp ")), seen)
+    check(f"{name}: cannot change the sockets of the service", seen["writeSockets"].startswith("refused") and seen["removeSockets"].startswith("refused"), seen)
+    check(f"{name}: no tunnel to the project's API", seen["tunnel"] == '"HTTP/1.1 403"', seen["tunnel"])
     check(f"{name}: cannot change its code or the platform's", seen["writeCode"].startswith("refused") and seen["writePlatform"].startswith("refused"), seen)
     if name == "escape":
-        for what in ("root", "processes", "calls", "kernel", "subprocess", "mount", "interfaces"):
+        for what in ("root", "processes", "calls", "sockets", "kernel", "subprocess", "mount", "interfaces"):
             check(f"{name}: {what} refused", seen[what].startswith("refused"), seen[what])
     else:
         check(f"{name}: sees the kernel of gVisor, not of the host", "gvisor" in seen["kernel"].lower() or os.uname().release not in seen["kernel"], seen["kernel"])
         check(f"{name}: sees only its own processes", len(json.loads(seen["processes"])) <= 5, seen["processes"])
         check(f"{name}: sees no file of the host or of another function", not {"functions", "gvisor", "rootfs", "licenses"} & set(json.loads(seen["root"])), seen["root"])
-        check(f"{name}: sees only its own sockets", set(json.loads(seen["calls"])) <= {"http.sock", "in.sock"}, seen["calls"])
+        check(f"{name}: sees only its own sockets", json.loads(seen["calls"]) == ["in.sock"] and set(json.loads(seen["sockets"])) == {"http.sock", "in.sock"}, seen)
         check(f"{name}: has a loopback and nothing else", set(json.loads(seen["interfaces"])) <= {"127.0.0.1", "::1"} if not seen["interfaces"].startswith("refused") else True, seen["interfaces"])
 
 # Network
@@ -367,6 +369,16 @@ seen = recorded("misbehave", lambda one: "secret detail" in (one.get("output") o
 check("its administrator reads why", seen and seen["error"] == "function_error", seen)
 code = function("misbehave?do=disk")[0]
 check("temporary files are bounded", code in (500, 502), code)
+function("misbehave?do=socket")
+used = int(inside("df -k /run/calls | tail -1").split()[2])
+deploy("socket-after", "count")
+check("a function cannot fill the files that all functions share", used < 64 << 10 and function("socket-after")[0] == 200 and function("misbehave")[0] == 200, used)
+code = function("misbehave?do=burn")[0]
+time.sleep(2)
+spent = [int(inside("head -1 /sys/fs/cgroup/cpu.stat").split()[1]) for _ in range(2) if not time.sleep(2)]
+check("a process does not work between calls", code == 200 and spent[1] - spent[0] < 1_000_000, (code, spent))
+function("misbehave")  # What was left goes on with the next call, under its limit.
+check("and serves again after it", function("misbehave")[0] == 200)
 check("a large answer is not sent", function("misbehave?do=large")[0] == 502)
 check("a large body is 413", function("echo", bytes(11 << 20))[0] == 413)
 begin = time.time()

@@ -128,6 +128,15 @@ func (group cgroup) attach(attributes *syscall.SysProcAttr) (done func(), err er
 	return func() { _ = folder.Close() }, nil
 }
 
+// freeze stops or resumes every process of the sandbox. A frozen one can still be killed.
+func (group cgroup) freeze(frozen bool) error {
+	value := "0"
+	if frozen {
+		value = "1"
+	}
+	return os.WriteFile(group.path+"/cgroup.freeze", []byte(value), 0)
+}
+
 func (group cgroup) cpu() time.Duration {
 	content, _ := os.ReadFile(group.path + "/cpu.stat")
 	for line := range strings.Lines(string(content)) {

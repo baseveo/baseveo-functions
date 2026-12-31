@@ -14,5 +14,13 @@ export default async (request: Request) => {
     // Outside its sandbox, this would fill the disk of the host.
     for (let i = 0; i < 100; i++) await Deno.writeFile(`/tmp/${i}`, new Uint8Array(8 << 20));
   }
+  if (what === "socket") {
+    // The one path outside /tmp that a function can write. It must not be shared with the others.
+    Deno.removeSync("/run/call/in.sock");
+    const file = Deno.openSync("/run/call/in.sock", { create: true, write: true });
+    for (let i = 0; i < 400; i++) file.writeSync(new Uint8Array(1 << 20).fill(1));
+  }
+  // Work that no call waits for.
+  if (what === "burn") setTimeout(() => { for (;;); }, 50);
   return new Response("fine");
 };

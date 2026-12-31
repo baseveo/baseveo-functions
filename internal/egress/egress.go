@@ -51,6 +51,15 @@ func public(address netip.Addr) bool {
 	return address.Zone() == "" && publicV6.Contains(address) && !slices.ContainsFunc(tunnels, in)
 }
 
+// attached tells whether address is on a network of this service, where the other services are:
+// Docker can give one public addresses, of IPv6 above all.
+func attached(address netip.Addr, own []net.Addr) bool {
+	return slices.ContainsFunc(own, func(one net.Addr) bool {
+		network, ok := one.(*net.IPNet)
+		return ok && network.Contains(address.Unmap().AsSlice())
+	})
+}
+
 // ErrRefused reports a destination that functions may not reach.
 var ErrRefused = errors.New("destination refused")
 
@@ -65,8 +74,12 @@ func dialPublic(ctx context.Context, network, target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	own, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
 	for _, address := range addresses {
-		if !public(address) {
+		if !public(address) || attached(address, own) {
 			return nil, fmt.Errorf("%w: %s", ErrRefused, host)
 		}
 	}
@@ -102,7 +115,7 @@ type Settings struct {
 	Gateway string
 	// GatewayKey goes with each call to the gateway.
 	GatewayKey string
-	// AllowedHosts, when not empty, are the only names HTTP and HTTPS may reach. ".example.com"
+	// AllowedHosts, when not empty, are the only names a function may reach. ".example.com"
 	// stands for every name below example.com.
 	AllowedHosts []string
 	// Connections bounds what one process holds open.
@@ -127,12 +140,14 @@ func New(settings Settings, depth func() int) *Proxy {
 	return proxy
 }
 
+func isAPI(host string) bool { return strings.EqualFold(strings.TrimSuffix(host, "."), APIHost) }
+
 func (proxy *Proxy) dial(ctx context.Context, _, target string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, err
 	}
-	if host == APIHost {
+	if isAPI(host) {
 		if port != "80" {
 			return nil, fmt.Errorf("%w: %s", ErrRefused, target)
 		}
@@ -182,7 +197,7 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 			// Whatever the function wrote there, only the service says these.
 			out.Out.Header.Del(KeyHeader)
 			out.Out.Header.Del(DepthHeader)
-			if out.In.URL.Hostname() == APIHost {
+			if isAPI(out.In.URL.Hostname()) {
 				out.Out.Header.Set(KeyHeader, proxy.settings.GatewayKey)
 				out.Out.Header.Set(DepthHeader, strconv.Itoa(proxy.depth()+1))
 			}
@@ -194,6 +209,11 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 }
 
 func (proxy *Proxy) tunnel(writer http.ResponseWriter, request *http.Request) {
+	// In a tunnel the gateway would not learn that a function calls, nor how deep.
+	if host, _, err := net.SplitHostPort(request.Host); err == nil && isAPI(host) {
+		proxy.fail(writer, fmt.Errorf("%w: a tunnel to the project's API", ErrRefused))
+		return
+	}
 	outside, err := proxy.dial(request.Context(), "tcp", request.Host)
 	if err != nil {
 		proxy.fail(writer, err)
@@ -237,7 +257,7 @@ func (proxy *Proxy) Forward(listener net.Listener, target string) {
 			}
 			defer proxy.release()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*dialTimeout)
-			outside, err := dialPublic(ctx, "tcp", target)
+			outside, err := proxy.dialDeclared(ctx, target)
 			cancel()
 			if err != nil {
 				if errors.Is(err, ErrRefused) && proxy.settings.Refused != nil {
@@ -249,6 +269,19 @@ func (proxy *Proxy) Forward(listener net.Listener, target string) {
 			Join(inside, bufio.NewReader(inside), outside)
 		}()
 	}
+}
+
+// dialDeclared reaches a declared destination. The operator's list of hosts counts there too: a
+// version declares its own destinations.
+func (proxy *Proxy) dialDeclared(ctx context.Context, target string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return nil, err
+	}
+	if !proxy.allows(host) {
+		return nil, fmt.Errorf("%w: %s is not an allowed host", ErrRefused, host)
+	}
+	return dialPublic(ctx, "tcp", target)
 }
 
 // Join copies both ways until both are done. fromInside reads inside, with what was already read.

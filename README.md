@@ -37,7 +37,7 @@ It starts as root with `CHOWN`, `SETGID` and `SETUID`, only to give its cgroup t
 | `PORT` | `8006` | |
 | `FUNCTIONS_PROCESSES` | `8` | processes at once, all functions together |
 | `FUNCTIONS_SPARES` | `1` | how many of them are started ahead, for the next function that needs one; `0` for none |
-| `FUNCTIONS_ALLOWED_HOSTS` | any public host | the only names that functions reach with HTTP; `.example.com` allows every name below it |
+| `FUNCTIONS_ALLOWED_HOSTS` | any public host | the only names that functions reach, with HTTP or a declared `tcp`; `.example.com` allows every name below it |
 | `FUNCTIONS_MAX_TIMEOUT` | `15m` | longest time that a function may ask for |
 | `FUNCTIONS_MAX_CPU` | `30s` | longest CPU time |
 | `FUNCTIONS_MAX_MEMORY_MIB` | `512` | most memory of one process |
