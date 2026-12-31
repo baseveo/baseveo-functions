@@ -42,8 +42,10 @@ profile baseveo-functions flags=(attach_disconnected,mediate_deleted) {
   ptrace (trace,read,tracedby,readby) peer=baseveo-functions//&unconfined,
 
   # Of /proc, only the folders of processes and kernel/shm* can be written; of /sys, only cgroups.
+  # gVisor prepares the root of a sandbox in a tmpfs that it mounts on /proc/fs: Docker makes the real
+  # one read-only.
   deny @{PROC}/* w,
-  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/{[^1-9/],[^1-9f/][^0-9/],f[^0-9s/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
   deny @{PROC}/sys/[^k]** w,
   deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
   deny @{PROC}/sysrq-trigger rwklx,
