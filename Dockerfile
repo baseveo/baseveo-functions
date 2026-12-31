@@ -1,5 +1,6 @@
+# The base images are pinned by the digest of their index, for both architectures: Dependabot updates them.
 # Built on the runner's own platform and cross-compiled by Go.
-FROM --platform=$BUILDPLATFORM golang:1.27 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 ARG TARGETOS TARGETARCH
 # The release workflow passes the tag; a local build reports "dev".
 ARG VERSION=dev
@@ -19,7 +20,7 @@ RUN mkdir -p /out/licenses/go && cp LICENSE /out/licenses/ && cp /usr/local/go/L
 
 # gVisor and Deno, pinned with their digest. An update of either is a change of its own, checked by
 # tests/ on both architectures.
-FROM debian:13-slim AS runtimes
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtimes
 ARG TARGETARCH
 ARG GVISOR=20261225.0
 ARG DENO=v2.9.10
@@ -43,7 +44,7 @@ RUN set -eu; \
     ldd /rootfs/bin/deno | grep -o '/[^ ]*' | while read -r lib; do mkdir -p "/rootfs$(dirname "$lib")"; cp -L "$lib" "/rootfs$lib"; done; \
     cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/; touch /rootfs/etc/hosts
 
-FROM debian:13-slim
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends ca-certificates tini >/dev/null && \
     rm -rf /var/lib/apt/lists/* && useradd --uid 65532 --no-create-home functions
 COPY --from=runtimes /gvisor /gvisor
