@@ -111,7 +111,7 @@ It takes about 1 hour 45 minutes: 10,000 warm calls, as many signed in, 500 cold
 
 ## Deno and gVisor
 
-Both come from their publisher, at the version and the digests in the `Dockerfile`: gVisor from `storage.googleapis.com/gvisor`, Deno from `dl.deno.land`. The build stops if a digest differs. The Go modules are those of `go.mod`, checked against `go.sum`, and the Debian packages are those of the day of the release.
+Both come from their publisher, at the version and the digests in the `Dockerfile`: gVisor from `storage.googleapis.com/gvisor`, Deno from `dl.deno.land`. The build stops if a digest differs. The base images are pinned by digest too. The Go modules are those of `go.mod`, checked against `go.sum`, and the Debian packages are those of the day of the release.
 
 - **Known vulnerabilities**: `govulncheck` reads the Go code at each pull request and each week. `docker/check-runtimes.sh` runs each week: it fails if Deno has a published vulnerability, or if Deno or gVisor is over 30 days old while a newer one exists. Dependabot opens the other updates.
 - **To update one**: change its version and its two digests in the `Dockerfile`, in a pull request of its own. The checks above run on both architectures.
