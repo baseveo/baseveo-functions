@@ -78,6 +78,8 @@ type pool struct {
 	retired bool // guarded by Manager.mutex
 	// ending counts the processes whose answer is sent and whose call is not over yet.
 	ending atomic.Int32
+	// folder is where its code is.
+	folder string
 
 	codeOnce sync.Once
 	code     string
@@ -138,6 +140,8 @@ func (manager *Manager) pool(target Target) (*pool, error) {
 		one = &pool{
 			target: target, slots: make(chan struct{}, processes), idle: make(chan *process, processes),
 			waiting: make(chan struct{}, manager.settings.Waiting),
+			// Never a path that an earlier pool of the same version may still be removing.
+			folder: filepath.Join(folderRoot, "code-"+target.Function+"-"+strconv.FormatInt(started.Add(1), 10)),
 		}
 		manager.pools[target.key()] = one
 	}
@@ -187,12 +191,26 @@ func (manager *Manager) removeCode(one *pool) {
 	unused := one.retired && len(one.slots) == 0 && len(one.waiting) == 0
 	manager.mutex.Unlock()
 	if unused {
-		_ = os.RemoveAll(one.folder())
+		_ = os.RemoveAll(one.folder)
 	}
 }
 
-func (one *pool) folder() string {
-	return filepath.Join(folderRoot, "code-"+one.target.Function+"-"+strconv.Itoa(one.target.Version)+"-"+strconv.FormatInt(one.target.Revision, 10))
+// forget removes the code and the secrets of the versions without a process: every function ever
+// called would otherwise keep its files in memory. The next call reads them again.
+func (manager *Manager) forget() {
+	manager.mutex.Lock()
+	var unused []*pool
+	for id, one := range manager.pools {
+		if len(one.slots) == 0 && len(one.waiting) == 0 {
+			one.retired = true
+			delete(manager.pools, id)
+			unused = append(unused, one)
+		}
+	}
+	manager.mutex.Unlock()
+	for _, one := range unused {
+		manager.removeCode(one)
+	}
 }
 
 // take gives a process that no other call uses: an idle one, a new one, or the next to be free.
@@ -210,7 +228,7 @@ func (manager *Manager) take(ctx context.Context, one *pool) (box *process, cold
 		// An idle process first: select would choose at random.
 		select {
 		case box := <-one.idle:
-			if box.alive() {
+			if box.wakes() {
 				return box, false, nil
 			}
 			manager.discard(one, box)
@@ -229,7 +247,7 @@ func (manager *Manager) take(ctx context.Context, one *pool) (box *process, cold
 		}
 		select {
 		case box := <-one.idle:
-			if box.alive() {
+			if box.wakes() {
 				return box, false, nil
 			}
 			manager.discard(one, box)
@@ -287,8 +305,8 @@ func (manager *Manager) prepare(ctx context.Context, one *pool) error {
 	one.codeOnce.Do(func() {
 		var code Code
 		if code, one.values, one.codeErr = manager.load(ctx, one.target); one.codeErr == nil {
-			one.code = one.folder()
-			one.codeErr = errors.Join(os.RemoveAll(one.code), writeCode(one.code, code))
+			one.code = one.folder
+			one.codeErr = writeCode(one.code, code)
 		}
 	})
 	if one.codeErr != nil {
@@ -393,6 +411,7 @@ func (manager *Manager) giveBack(one *pool, box *process) {
 	leaving := one.retired || manager.closed || time.Since(box.startedAt) > manager.settings.Age || box.group.number("memory.current") > limit*8/10
 	if !leaving {
 		box.idleSince = time.Now()
+		box.rest.sleep(restDelay, box.group.freeze)
 		one.idle <- box // Never blocks: there are as many places as processes.
 	}
 	manager.mutex.Unlock()
@@ -424,6 +443,7 @@ func (manager *Manager) Sweep(ctx context.Context) {
 				}
 			}
 		}
+		manager.forget()
 	}
 }
 

@@ -84,6 +84,7 @@ func TestASandboxHasNoNetworkNoRightAndReadsOnlyItsOwn(t *testing.T) {
 		}
 		Mounts []struct {
 			Destination string
+			Type        string
 			Options     []string
 		}
 		Linux struct{ Namespaces []struct{ Type string } }
@@ -105,8 +106,8 @@ func TestASandboxHasNoNetworkNoRightAndReadsOnlyItsOwn(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"pid", "network", "ipc", "uts", "mount"}, types)
 	for _, mount := range parsed.Mounts {
-		if mount.Destination == "/function" {
-			assert.Contains(t, mount.Options, "ro")
+		if mount.Type == "bind" {
+			assert.Contains(t, mount.Options, "ro", "%s: nothing of the host can be written", mount.Destination)
 		}
 	}
 }

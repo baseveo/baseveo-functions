@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -565,6 +566,82 @@ func TestAChangeInTheDatabaseCallsAFunctionOnlyOnceCommitted(t *testing.T) {
 	}
 }
 
+func TestAChangeNeverRunsCodeOfTheProjectAsTheService(t *testing.T) {
+	stack := setUp(t)
+	stack.deploy("on-order", `{}`, "a")
+	clean := `DROP TABLE IF EXISTS public.colored; DROP TYPE IF EXISTS public.color CASCADE; DROP FUNCTION IF EXISTS public.color_to_json CASCADE`
+	_, err := stack.pool.Exec(t.Context(), clean)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = stack.pool.Exec(context.WithoutCancel(t.Context()), clean) })
+	project := func(sql string) error {
+		_, err := stack.pool.Exec(t.Context(), `BEGIN; SET LOCAL ROLE baseveo_api; `+sql+`; COMMIT`)
+		if err != nil {
+			_, _ = stack.pool.Exec(t.Context(), `ROLLBACK`)
+		}
+		return err
+	}
+	require.NoError(t, project(`
+		CREATE TYPE public.color AS ENUM ('red');
+		CREATE TABLE public.colored (one public.color, several public.color[]);
+		CREATE TRIGGER call AFTER INSERT ON public.colored FOR EACH ROW EXECUTE FUNCTION baseveo_functions.call_on_change('on-order')`))
+	require.NoError(t, project(`INSERT INTO public.colored VALUES ('red', '{red}')`), "a type of the project is no problem")
+	var payload string
+	require.NoError(t, stack.pool.QueryRow(t.Context(), `SELECT payload->>'record' FROM baseveo_functions.executions`).Scan(&payload))
+	assert.JSONEq(t, `{"one": "red", "several": ["red"]}`, payload)
+
+	for _, target := range []string{"json", "jsonb"} {
+		require.NoError(t, project(`
+			CREATE FUNCTION public.color_to_json(public.color) RETURNS `+target+` LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'ran as %', current_user; END $$;
+			CREATE CAST (public.color AS `+target+`) WITH FUNCTION public.color_to_json`))
+		require.ErrorContains(t, project(`INSERT INTO public.colored VALUES ('red', NULL)`), "project's own cast from public.color to json")
+		require.NoError(t, project(`DROP FUNCTION public.color_to_json CASCADE`))
+	}
+	require.NoError(t, project(`INSERT INTO public.colored VALUES ('red', NULL)`))
+}
+
+func TestTheRowOfAnEventGoesWithItsCall(t *testing.T) {
+	stack := setUp(t)
+	stack.deploy("on-order", `{}`, "a")
+	kept := func() (count int) {
+		require.NoError(t, stack.pool.QueryRow(t.Context(), `SELECT count(*) FROM baseveo_functions.executions WHERE payload IS NOT NULL`).Scan(&count))
+		return count
+	}
+	_, err := stack.pool.Exec(t.Context(), `SELECT baseveo_functions.call('on-order', '{"email": "of a customer"}')`)
+	require.NoError(t, err)
+	require.Equal(t, 1, kept())
+	_, err = stack.pool.Exec(t.Context(), `
+		INSERT INTO baseveo_functions.executions (id, function, trigger, status, payload, lease_until) VALUES ('lost', 'on-order', 'event', 'running', '{}', now() - interval '1 second')`)
+	require.NoError(t, err)
+	_, err = stack.store.FailLost(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, kept(), "a lost call keeps nothing")
+	stack.run()
+	require.Eventually(t, func() bool { return kept() == 0 }, 10*time.Second, 50*time.Millisecond)
+	_, body := stack.runner.last(t)
+	assert.Contains(t, body, "of a customer")
+}
+
+func TestWaitingCallsCannotFillTheDisk(t *testing.T) {
+	stack := setUp(t)
+	stack.deploy("hook", `{"access":"public"}`, "a")
+	stack.deploy("other", `{"access":"public"}`, "a")
+	// Kept as they are sent: the size counted is the size on the disk.
+	_, err := stack.pool.Exec(t.Context(), `
+		INSERT INTO baseveo_functions.executions (id, function, trigger, status, sealed, run_at)
+		SELECT 'waiting-' || number, 'hook', 'async', 'queued', convert_to(repeat('x', 1 << 20), 'UTF8'), now() + interval '1 day' FROM generate_series(1, $1) AS number`,
+		postgres.MaximumQueuedBytes>>20-1)
+	require.NoError(t, err)
+	later := nothing.with("Prefer", "respond-async")
+	big := strings.Repeat("x", 1<<20)
+	status, _, _ := stack.send(later, "POST", "/hook", big)
+	assert.Equal(t, http.StatusAccepted, status)
+	status, answer, _ := stack.send(later, "POST", "/hook", "small")
+	assert.Equal(t, http.StatusTooManyRequests, status)
+	assert.Equal(t, "function_busy", answer["error"])
+	status, _, _ = stack.send(later, "POST", "/other", "small")
+	assert.Equal(t, http.StatusAccepted, status, "each function has its own share")
+}
+
 func TestAScheduleGivesOneCallForEachMinuteWhateverTheInstances(t *testing.T) {
 	stack := setUp(t)
 	stack.deploy("tick", `{"schedules":[{"cron":"* * * * *","path":"/daily"}]}`, "a")
@@ -623,6 +700,9 @@ func TestLogsAndMetricsFollowACallWithoutItsContent(t *testing.T) {
 	stack.send(who.with("Prefer", "respond-async"), "POST", "/hello/marker-path?key=marker-query", "marker-body")
 	stack.runner.refuse = sandbox.NewStartError("marker-output")
 	stack.send(who, "POST", "/hello", "marker-body")
+	stack.runner.refuse = errors.New("not foreseen")
+	stack.send(ada, "POST", "/hello/marker-path?key=marker-query", "marker-body")
+	stack.runner.refuse = sandbox.NewStartError("marker-output")
 	stack.send(admin, "PUT", "/admin/functions/hello", `{"bundle":"marker-code-2"}`)
 
 	var metrics strings.Builder
@@ -632,6 +712,7 @@ func TestLogsAndMetricsFollowACallWithoutItsContent(t *testing.T) {
 	assert.NotContains(t, metrics.String(), "marker-")
 	assert.Equal(t, 4, strings.Count(written, "the-request-to-follow"), "one line for each call:\n%s", written)
 	assert.Contains(t, written, "reason=function_busy")
+	assert.Contains(t, written, `msg="request failed" route=`)
 	assert.Contains(t, metrics.String(), `deployments_failed_total{reason="function_does_not_start"} 1`)
 }
 

@@ -14,6 +14,10 @@ import (
 // MaximumQueued is how many asynchronous calls of one function may wait.
 const MaximumQueued = 10_000
 
+// MaximumQueuedBytes is how much the waiting asynchronous calls of one function may hold. Anyone can
+// send some to a function with "access": "public": they must not fill the disk of the project.
+const MaximumQueuedBytes = 256 << 20
+
 // Queued is a call to run without anyone waiting for its answer.
 type Queued struct {
 	ID        string
@@ -33,9 +37,9 @@ func (store *Store) Enqueue(ctx context.Context, call Queued) error {
 	tag, err := store.pool.Exec(ctx, `
 		INSERT INTO baseveo_functions.executions (id, function, trigger, status, run_at, key_id, sealed, user_id, request_id)
 		SELECT $1, $2, 'async', 'queued', $3, $4, $5, $6, $7
-		WHERE (SELECT count(*) FROM (
-			SELECT FROM baseveo_functions.executions WHERE function = $2 AND status = 'queued' LIMIT $8) AS waiting) < $8`,
-		call.ID, call.Function, call.RunAt, call.KeyID, call.Sealed, call.UserID, call.RequestID, MaximumQueued)
+		WHERE (SELECT count(*) < $8 AND coalesce(sum(size), 0) < $9 FROM (
+			SELECT octet_length(sealed) AS size FROM baseveo_functions.executions WHERE function = $2 AND status = 'queued' LIMIT $8) AS waiting)`,
+		call.ID, call.Function, call.RunAt, call.KeyID, call.Sealed, call.UserID, call.RequestID, MaximumQueued, MaximumQueuedBytes)
 	if err != nil {
 		return missingFunction(err)
 	}
@@ -94,7 +98,7 @@ func (store *Store) PutBack(ctx context.Context, id string, delay time.Duration)
 func (store *Store) FailLost(ctx context.Context) (int64, error) {
 	tag, err := store.pool.Exec(ctx, `
 		UPDATE baseveo_functions.executions
-		SET status = 'failed', failure = 'function_crashed', finished_at = now(), lease_until = NULL, sealed = NULL, key_id = NULL
+		SET status = 'failed', failure = 'function_crashed', finished_at = now(), lease_until = NULL, sealed = NULL, key_id = NULL, payload = NULL
 		WHERE status = 'running' AND lease_until < now()`)
 	return tag.RowsAffected(), err
 }
@@ -139,7 +143,7 @@ func (store *Store) Record(ctx context.Context, calls []Finished) error {
 				response_status = excluded.response_status, cold = excluded.cold, waited_ms = excluded.waited_ms,
 				duration_ms = excluded.duration_ms, cpu_ms = excluded.cpu_ms, memory_bytes = excluded.memory_bytes,
 				output = excluded.output, started_at = excluded.started_at, finished_at = excluded.finished_at,
-				lease_until = NULL, sealed = NULL, key_id = NULL
+				lease_until = NULL, sealed = NULL, key_id = NULL, payload = NULL
 			WHERE executions.status = 'running'`,
 			call.ID, call.Function, call.Trigger, status, optional(call.Version), optional(call.Failure), optional(call.Status),
 			optional(call.UserID), optional(call.RequestID), call.Cold, milliseconds(call.Waited), milliseconds(call.Duration),

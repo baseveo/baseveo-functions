@@ -137,7 +137,8 @@ func (handler *Handler) refuse(writer http.ResponseWriter, request *http.Request
 	case request.Context().Err() != nil:
 		return
 	default:
-		handler.logger.ErrorContext(request.Context(), "request failed", "path", request.URL.Path, "error", err)
+		// The route and not the path, which a caller may have filled with anything.
+		handler.logger.ErrorContext(request.Context(), "request failed", "route", request.Pattern, "error", err)
 	}
 	httperror.Write(writer, status, answer)
 }

@@ -100,18 +100,18 @@ A function with the context `process` can accept a WebSocket with `Deno.upgradeW
 
 ### Work after the answer
 
-`context.waitUntil(promise)` lets a function answer first and finish afterwards. The process takes no other call before that. The time limit and the CPU limit cover both parts. If the promise fails, the call is recorded as `background_failed`. If the server stops suddenly, this work is lost: use an asynchronous call for what must be recorded.
+`context.waitUntil(promise)` lets a function answer first and finish afterwards. The process takes no other call before that. Work that is neither awaited nor given to `waitUntil` stops: a process is frozen one second after its last call, and goes on with the next one. The time limit and the CPU limit cover both parts. If the promise fails, the call is recorded as `background_failed`. If the server stops suddenly, this work is lost: use an asynchronous call for what must be recorded.
 
 ### Asynchronous calls
 
 With the header `Prefer: respond-async`, the answer is 202 `{"id", "status": "queued"}` once the call is written in PostgreSQL. It then runs with the identity and the token of its caller, up to the time limit of the version, 15 minutes at most.
 
 - `GET /functions/v1/executions/{id}` tells the caller what became of it: status, version, `response_status`, times. The answer's body is not kept: a function stores its result where row-level security protects it. A call of a user is shown to that user only. For a call without user, the identifier is the proof.
-- The body is at most 1 MiB. It is encrypted with the headers, and removed when the call starts.
+- The body is at most 1 MiB. It is encrypted with the headers, and removed when the call ends.
 - With the `service_role` key, `Baseveo-Run-At: 2027-01-31T08:00:00Z` chooses when the call runs, at most 30 days ahead.
 - **A call runs at most once.** When its server stops in the middle, it is recorded as `failed` with `function_crashed`. Nothing runs it again: the author knows whether that is safe.
 - A token has its own end. A call that waited longer than it sees `context.user`, but the API refuses the token.
-- At most 10,000 calls of one function wait. Above, the answer is 429.
+- At most 10,000 calls of one function wait, with 256 MiB of bodies. Above, the answer is 429.
 
 ### Schedules
 
@@ -134,6 +134,8 @@ SELECT baseveo_functions.call('reminder', '{"order": 12}', now() + interval '1 d
 - `context.user` is `null`: the call comes from the database. Requests cannot use these two functions directly.
 - They are for ordinary tables. On `storage.objects`, the trigger's name starts with `baseveo_call_` and it has no `WHEN`.
 - A trigger whose function was deleted warns, and never blocks the write.
+- The row that a trigger sends is removed from the call when it ends.
+- A project cannot create its own cast to `json` or `jsonb`: writing the row would run it with the rights of the service. The casts of extensions work.
 
 ### Records
 
@@ -144,18 +146,18 @@ Asynchronous calls, schedules and events are always recorded. Requests are recor
 | Destination | Rule |
 | --- | --- |
 | HTTP and HTTPS to public addresses | allowed; the operator can keep a list of allowed hosts instead |
-| The project's API, at `BASEVEO_URL` | allowed, through the gateway like any client |
-| Other TCP, such as an external PostgreSQL or an SMTP server | only a name and port declared in the version's settings |
+| The project's API, at `BASEVEO_URL` | allowed, through the gateway like any client, in HTTP only: no tunnel |
+| Other TCP, such as an external PostgreSQL or an SMTP server | only a name and port declared in the version's settings; the operator's list applies to them too |
 | Private, local, link-local and metadata addresses, IPv4 and IPv6 | refused, always |
-| The project's PostgreSQL and internal services | refused, always |
+| The project's PostgreSQL and internal services, and every address of the service's own networks | refused, always |
 | UDP, incoming connections | not available |
 
-The proxy resolves the name, checks every address it got, and connects to the address it checked. A name that changes its address between the check and the connection gains nothing. A redirect is a new connection, checked in the same way. For HTTPS, the proxy sees the host and the port, never the content.
+The proxy resolves the name, checks every address it got, and connects to the address it checked. A name that changes its address between the check and the connection gains nothing. A redirect is a new connection, checked in the same way. The public address of the server itself is a public address: a port that only the firewall of the hosting provider closes is open to functions. Close it on the server. For HTTPS, the proxy sees the host and the port, never the content.
 
 ## Isolation of a process
 
 - Its own sandbox, read-only file system, 32 MiB of temporary files, no user of the host, no subprocess.
-- It sees its own code and secrets, and nothing of the service, of the host or of another process.
+- It sees its own code and secrets, and nothing of the service, of the host or of another process. It writes nowhere outside its sandbox: it comes to fetch its calls from the service.
 - Imports, from npm and JSR too, are resolved, locked and bundled when the function is deployed. A running function downloads no code.
 - A process belongs to one version, with its settings and secrets. It is replaced when one of them changes, after one hour, above 80 % of its memory, and after any call that was cut.
 - A sandbox may be started ahead, before a function needs it. Until then it holds no code and no secret. It gets those of one function, once, and serves only that function until it is destroyed. Its isolation and its limits are those of any other process.
@@ -177,9 +179,10 @@ With `"context": "request"`, each call gets a new JavaScript context, which is t
 | Processes of all functions, per instance | 8 | |
 | Sandboxes started ahead, per instance, among the 8 | 1, when there is room | |
 | CPU per process | 1 core | |
+| Frozen when idle, without CPU | 1 second | |
 | Stop when idle | 5 minutes | |
 | Request body | 10 MiB | |
-| Body of an asynchronous call | 1 MiB | |
+| Body of an asynchronous call | 1 MiB; 256 MiB for all those that wait, per function | |
 | One version: bundle, sources and files | 20 MiB, 1,000 files | |
 | Waiting calls per function and instance | 100, for 5 s | |
 | Declared TCP destinations, `tcp` | none | 16 |
@@ -324,10 +327,7 @@ A trial on a rented amd64 server of 4 vCPU and 8 GB, on 27 December 2026, is why
 | Cold | 159 / 245 / 264 ms | 67 / 132 / 141 ms |
 | Cold on a quiet server | 303 / 351 / 354 ms | 25 / 36 / 42 ms |
 
-Before 1.0, still to do:
-
-1. **Measures on rented machines**, both architectures and both sizes, with the load generator on another machine: at least 10,000 warm calls and 500 cold starts for each line, 60 minutes at the target rate, 100 calls at once, then 24 hours. Versions, commands and raw results are kept. The cold lines are the ones at risk.
-2. **An independent review** of the isolation.
+Before 1.0, still to do: **measures on rented machines**, both architectures and both sizes, with the load generator on another machine: at least 10,000 warm calls and 500 cold starts for each line, 60 minutes at the target rate, 100 calls at once, then 24 hours. Versions, commands and raw results are kept. The cold lines are the ones at risk.
 
 ## Out of scope for 1.0
 

@@ -38,7 +38,7 @@ RUN set -eu; \
     echo "$gvisor  /g" | sha512sum --check --quiet; \
     curl -fsSLo /d "https://dl.deno.land/release/$DENO/deno-$arch-unknown-linux-gnu.zip"; \
     echo "$deno  /d" | sha256sum --check --quiet; \
-    mkdir -p /gvisor /rootfs/bin /rootfs/proc /rootfs/dev /rootfs/tmp /rootfs/etc /rootfs/run/call /rootfs/function /rootfs/platform; \
+    mkdir -p /gvisor /rootfs/bin /rootfs/proc /rootfs/dev /rootfs/tmp /rootfs/etc /rootfs/run/call /rootfs/run/host /rootfs/function /rootfs/platform; \
     tar xjf /g -C /gvisor; unzip -q /d -d /rootfs/bin; \
     ldd /rootfs/bin/deno | grep -o '/[^ ]*' | while read -r lib; do mkdir -p "/rootfs$(dirname "$lib")"; cp -L "$lib" "/rootfs$lib"; done; \
     cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/; touch /rootfs/etc/hosts
