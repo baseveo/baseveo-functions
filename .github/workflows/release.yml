@@ -36,8 +36,8 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           verifier=$(mktemp)
-          gh api repos/Baseveo/.github/git/blobs/5418f2ff94ef69080297fe8c028243babcca4e0d --jq .content | base64 --decode > "$verifier"
-          echo "c32e6f5aad7d6d515936b108c98d8047208cebebcaba36e08b0a718db8afdb9f  $verifier" | sha256sum --check --status
+          gh api repos/Baseveo/.github/git/blobs/808404374d224bb705d914d8c9a041715455635a --jq .content | base64 --decode > "$verifier"
+          echo "eb603a4e8aca1e904d40b896f9f7872318ea58d7fa6ff50c5da42ace5b72d075  $verifier" | sha256sum --check --status
           python3 -I "$verifier" -- platform "$VERSION"
 
   image:
@@ -78,8 +78,8 @@ jobs:
           APPROVAL: ${{ needs.authorize.outputs.approval }}
         run: |
           verifier=$(mktemp)
-          gh api repos/Baseveo/.github/git/blobs/5418f2ff94ef69080297fe8c028243babcca4e0d --jq .content | base64 --decode > "$verifier"
-          echo "c32e6f5aad7d6d515936b108c98d8047208cebebcaba36e08b0a718db8afdb9f  $verifier" | sha256sum --check --status
+          gh api repos/Baseveo/.github/git/blobs/808404374d224bb705d914d8c9a041715455635a --jq .content | base64 --decode > "$verifier"
+          echo "eb603a4e8aca1e904d40b896f9f7872318ea58d7fa6ff50c5da42ace5b72d075  $verifier" | sha256sum --check --status
           python3 -I "$verifier" --expected "$APPROVAL" -- platform "$VERSION"
       - name: Promote the qualified multi-platform index
         if: ${{ steps.qualification.outputs.digest != '' }}
@@ -133,8 +133,8 @@ jobs:
           APPROVAL: ${{ needs.authorize.outputs.approval }}
         run: |
           verifier=$(mktemp)
-          gh api repos/Baseveo/.github/git/blobs/5418f2ff94ef69080297fe8c028243babcca4e0d --jq .content | base64 --decode > "$verifier"
-          echo "c32e6f5aad7d6d515936b108c98d8047208cebebcaba36e08b0a718db8afdb9f  $verifier" | sha256sum --check --status
+          gh api repos/Baseveo/.github/git/blobs/808404374d224bb705d914d8c9a041715455635a --jq .content | base64 --decode > "$verifier"
+          echo "eb603a4e8aca1e904d40b896f9f7872318ea58d7fa6ff50c5da42ace5b72d075  $verifier" | sha256sum --check --status
           python3 -I "$verifier" --expected "$APPROVAL" -- platform "$VERSION"
       - uses: Baseveo/.github/actions/release-notes@66a8799f754b8c34312f24813d2266fda6dfb953 # main, 2026-12-14
         with:
