@@ -1,0 +1,113 @@
+# Rehearses the measure of the budgets, whole, before machines are rented for it: by hand, and for a
+# pull request that changes this file. GitHub's machines are shared, and here the load comes from the
+# server itself: a missed budget is named and fails nothing, and no result counts for a release. What
+# fails is a call, a deployment or a crash that goes wrong. Nothing is published.
+name: load
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Length of the long run, 3h at most
+        default: 1h
+  pull_request:
+    paths: [".github/workflows/load.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: ${{ matrix.machine }}, ${{ matrix.architecture }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [reference, small]
+        architecture: [amd64, arm64]
+        include:
+          - { machine: reference, cpus: 0-3, memory: 8G, processes: "", functions-memory: "" }
+          - { machine: small, cpus: 0-1, memory: 4G, processes: "3", functions-memory: 768m }
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: baseveo-functions
+          persist-credentials: false
+      - name: Fetch the other repositories and record their revisions
+        env:
+          # The repositories are public: the token only raises the API's rate limit.
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          for name in infra gateway auth rest realtime storage meta studio; do
+            repo=Baseveo/baseveo-$name
+            sha=$(gh api "repos/$repo/commits/heads%2F${BRANCH//\//%2F}" --jq .sha 2>/dev/null) ||
+              sha=$(gh api "repos/$repo/commits/main" --jq .sha)
+            mkdir "baseveo-$name"
+            gh api "repos/$repo/tarball/$sha" | tar -xz --strip-components=1 -C "baseveo-$name"
+            echo "- [$repo@$sha](https://github.com/$repo/commit/$sha)" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Allow the sandbox in AppArmor
+        run: sudo apparmor_parser --replace baseveo-functions/docker/apparmor.profile
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: baseveo-functions/go.mod
+          cache: false
+      - run: cd baseveo-functions && go build -o ../load ./tests/load
+      # The cache of Docker keeps them: the small machine has too little memory to build them.
+      - name: Build the images with the whole runner
+        run: python3 -u baseveo-infra/compose/check-functions.py true
+      # Every container shares the processors and the memory of the machine that is rehearsed.
+      - name: Give Docker the size of the machine
+        env:
+          CPUS: ${{ matrix.cpus }}
+          MEMORY: ${{ matrix.memory }}
+        run: |
+          set -euo pipefail
+          printf '[Slice]\nAllowedCPUs=%s\nMemoryMax=%s\nMemorySwapMax=0\n' "$CPUS" "$MEMORY" |
+            sudo tee /etc/systemd/system/rehearsal.slice
+          sudo mkdir -p /etc/docker
+          [ -s /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json
+          jq '. + {"cgroup-parent": "rehearsal.slice"}' /etc/docker/daemon.json > daemon.json
+          sudo cp daemon.json /etc/docker/daemon.json
+          sudo systemctl daemon-reload
+          sudo systemctl start rehearsal.slice
+          sudo systemctl restart docker
+          seen=$(docker run --rm busybox nproc)
+          echo "processors of a container: $seen"
+          grep . /sys/fs/cgroup/rehearsal.slice/{cpuset.cpus.effective,memory.max}
+          [ "$seen" = "$((${CPUS#*-} + 1))" ]
+          [ "$(cat /sys/fs/cgroup/rehearsal.slice/memory.max)" = "$((${MEMORY%G} << 30))" ]
+      - name: Measure
+        env:
+          MACHINE: ${{ matrix.machine }}
+          DURATION: ${{ inputs.duration || '1h' }}
+          # Empty: the defaults of the service.
+          FUNCTIONS_PROCESSES: ${{ matrix.processes }}
+          FUNCTIONS_MEMORY: ${{ matrix.functions-memory }}
+        run: |
+          python3 -u baseveo-infra/compose/check-functions.py taskset --cpu-list 2,3 \
+            ./load -trial -machine "$MACHINE" -duration "$DURATION" -report report.json \
+            -crash 'sudo kill -9 "$(docker inspect --format "{{.State.Pid}}" "$FUNCTIONS_CONTAINER")"' \
+            -watch 'docker stats --no-stream --format "{{.Name}} {{.MemUsage}} {{.CPUPerc}} {{.PIDs}}"; cat /sys/fs/cgroup/rehearsal.slice/memory.events'
+      - name: Sum up
+        run: |
+          {
+            echo '```json'
+            jq '{machine, client, metrics, missed, load: .samples.load}' report.json
+            echo '```'
+            echo 'First and last minute of the long run:'
+            echo '```'
+            jq -r '.watched | first, last | .at, .output' report.json
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: load-${{ matrix.machine }}-${{ matrix.architecture }}
+          path: report.json
