@@ -109,6 +109,8 @@ go run ./tests/load -machine reference -report report.json \
 
 It takes about 1 hour 45 minutes: 10,000 warm calls, as many signed in, 500 cold starts for each of the three cases of the contract (`cold`, `cold_quiet`, `cold_alone`), changes of version, 100 calls at once, one hour at the target rate, then a crash. `-duration 24h` is the endurance run. The times include the network between the two machines, so they are never better than what the contract counts. `docker kill` does not replace the `-crash` command: Docker does not start again what it was told to stop.
 
+The workflow `load` rehearses all of this on GitHub's machines, without renting any: run it from the Actions tab before a measure that counts. Docker gets the processors and the memory of each machine, on amd64 and arm64. Those runners are shared and send the load themselves, so a missed budget is only named; a call, a deployment or a crash that goes wrong fails the run.
+
 ## Deno and gVisor
 
 Both come from their publisher, at the version and the digests in the `Dockerfile`: gVisor from `storage.googleapis.com/gvisor`, Deno from `dl.deno.land`. The build stops if a digest differs. The base images are pinned by digest too. The Go modules are those of `go.mod`, checked against `go.sum`, and the Debian packages are those of the day of the release.
