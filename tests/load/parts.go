@@ -17,7 +17,7 @@ const settled = 6 * time.Second
 const rest = time.Second
 
 func latency(ctx context.Context, target *project, chosen options, result *report) error {
-	if _, err := target.deploy(ctx, "load-warm", "warm", 4); err != nil {
+	if _, err := target.deploy(ctx, "load-warm", "warm"); err != nil {
 		return err
 	}
 	user, err := target.signIn(ctx)
@@ -50,7 +50,7 @@ func latency(ctx context.Context, target *project, chosen options, result *repor
 // coldStarts changes a secret before each call: the service then replaces the processes of the
 // function. The function itself says that its process is new. pause comes before each call.
 func coldStarts(ctx context.Context, target *project, name string, count int, pause time.Duration, result *report, tcp ...string) error {
-	if _, err := target.deploy(ctx, "load-cold", "cold", 1, tcp...); err != nil {
+	if _, err := target.deploy(ctx, "load-cold", "cold", tcp...); err != nil {
 		return err
 	}
 	durations := make([]time.Duration, 0, count)
@@ -77,11 +77,11 @@ func coldStarts(ctx context.Context, target *project, name string, count int, pa
 
 // versionChanges measures until when an old version still answers, whatever the instance.
 func versionChanges(ctx context.Context, target *project, chosen options, result *report) error {
-	older, err := target.deploy(ctx, "load-change", "older", 4)
+	older, err := target.deploy(ctx, "load-change", "older")
 	if err != nil {
 		return err
 	}
-	newer, err := target.deploy(ctx, "load-change", "newer", 4)
+	newer, err := target.deploy(ctx, "load-change", "newer")
 	if err != nil {
 		return err
 	}
